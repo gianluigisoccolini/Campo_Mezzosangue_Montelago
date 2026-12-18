@@ -159,7 +159,7 @@ function testDoPost() {
 
 var TEST_ROW = {
   "Nome": "Mario", "Cognome": "Rossi", "Email": "mario.rossi@test.it",
-  "Amico/prima volta": "No", "Riferimento": "", "Staff": "No", "Tenda": "Tenda piccola",
+  "Prima volta": "No", "Invitato da": "", "Staff": "No", "Tenda": "Tenda piccola",
   "Arrivo": "Martedì", "Partenza": "Domenica", "Turno": "Mercoledì 09:00–12:00",
   "Totale (€)": 15, "Metodo di pagamento": "PayPal", "Pagato": "No"
 };

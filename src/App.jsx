@@ -476,8 +476,8 @@ export default function App() {
   function signupToRow(s) {
     const row = {
       Nome: s.nome, Cognome: s.cognome, Email: s.email,
-      "Amico/prima volta": s.amico === "si" ? "Sì" : "No",
-      Riferimento: s.amico === "si" ? `${s.referenteNome} ${s.referenteCognome}` : "",
+      "Prima volta": s.amico === "si" ? "Sì" : "No",
+      "Invitato da": s.amico === "si" ? `${s.referenteNome} ${s.referenteCognome}` : "",
       Staff: s.isStaff ? "Sì" : "No",
       Tenda: config.tentTypes.find((t) => t.id === s.tentTypeId)?.label || "",
       "Ospitato da": s.tentHostNome || s.tentHostCognome ? `${s.tentHostNome} ${s.tentHostCognome}` : "",
@@ -574,7 +574,7 @@ export default function App() {
     const iscrRows = signups.map(signupToRow);
     const wsIscr = XLSX.utils.json_to_sheet(iscrRows.length ? iscrRows : [{ Nome: "" }]);
     colorSheet(wsIscr, (h) => {
-      if (["Nome", "Cognome", "Email", "Amico/prima volta", "Riferimento", "Staff", "Ospitato da"].includes(h)) return "DCE6F1";
+      if (["Nome", "Cognome", "Email", "Prima volta", "Invitato da", "Staff", "Ospitato da"].includes(h)) return "DCE6F1";
       if (h === "Tenda" || config.extraItems.some((x) => x.label === h)) return "E2EFDA";
       if (["Arrivo", "Partenza", "Turno"].includes(h)) return "E4DFEC";
       if (config.dinners.some((d) => d.name === h)) return "FCE4D6";
@@ -667,7 +667,7 @@ export default function App() {
                 </div>
                 <Field label="Email" required name="email" error={errFor("email")}><input type="email" value={email} onChange={(e) => setEmail(e.target.value)} style={inputStyle} autoComplete="email" inputMode="email" /></Field>
                 {isStaff && <div className="note green"><Shield size={16} color={palette.pine} style={{ flex: "none", marginTop: 1 }} />Riconosciuto come staff — esente dai turni di pulizia.</div>}
-                <Field label="Sei un amico del Campo Mezzosangue o è la prima volta che partecipi?" required name="amico" error={errFor("amico")}>
+                <Field label="È la prima volta che partecipi?" required name="amico" error={errFor("amico")}>
                   <div className="choices two">
                     <Choice name="amico" checked={amico === "no"} onChange={() => setAmico("no")}>No</Choice>
                     <Choice name="amico" checked={amico === "si"} onChange={() => setAmico("si")}>Sì</Choice>
