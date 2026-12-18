@@ -518,7 +518,7 @@ export default function App() {
     return row;
   }
   function orderToRows(o) {
-    return o.items.map((it, i) => ({ ID: o.id, Nome: o.nome ?? o.name, Cognome: o.cognome ?? "", Soprannome: o.soprannome || "", Email: o.email, Articolo: it.itemName, Taglia: it.size, Colore: it.color, Quantità: it.qty, "Totale ordine (€)": i === 0 ? num(o.total).toFixed(2) : "", Pagato: o.paid ? "Sì" : "No", "Data ordine": o.timestamp }));
+    return o.items.map((it, i) => ({ ID: o.id, Nome: o.nome ?? o.name, Cognome: o.cognome ?? "", Soprannome: o.soprannome || "", Email: o.email, Articolo: it.itemName, Taglia: it.size, Colore: it.color, Quantità: it.qty, "Totale ordine (€)": i === 0 ? num(o.total) : "", Pagato: o.paid ? "Sì" : "No", "Data ordine": o.timestamp }));
   }
 
   async function postToSheet(sheetName, row) {
