@@ -2,6 +2,7 @@ import React, { useState, useEffect, useMemo, useCallback, useRef } from "react"
 import * as XLSX from "xlsx";
 import { Flame, Shield, Users, Tent, UtensilsCrossed, Sparkles, Check, Plus, Trash2, Lock, ScrollText, ShoppingBag, Download, ToggleLeft, ToggleRight, Wallet, CalendarDays } from "lucide-react";
 import { supabase, supabaseReady } from "./supabaseClient";
+import { uiCss, Step, Choice, Capacity, TentChoice, PayBar, TicketSuccess, euro } from "./ui.jsx";
 
 // Shim di storage che legge/scrive su una tabella Supabase (app_data: id, value).
 // Se Supabase non è configurato (variabili d'ambiente mancanti), usa localStorage
@@ -168,8 +169,16 @@ export default function App() {
   const [justSubmitted, setJustSubmitted] = useState(false);
   const [lastEntry, setLastEntry] = useState(null);
   const [formError, setFormError] = useState("");
+  const [fieldErr, setFieldErr] = useState({ key: "", msg: "" });
+  function fail(key, msg) { setFormError(""); setFieldErr({ key, msg, t: Date.now() }); }
+  const errFor = (key) => (fieldErr.key === key ? fieldErr.msg : "");
   const errorRef = useRef(null);
   useEffect(() => { if (formError && errorRef.current) errorRef.current.scrollIntoView({ behavior: "smooth", block: "center" }); }, [formError]);
+  useEffect(() => {
+    if (!fieldErr.key) return;
+    const el = document.querySelector(`[data-field="${fieldErr.key}"]`);
+    if (el) el.scrollIntoView({ behavior: "smooth", block: "center" });
+  }, [fieldErr]);
 
   // form iscrizione
   const [nome, setNome] = useState("");
@@ -188,6 +197,7 @@ export default function App() {
   const [dinnerState, setDinnerState] = useState({}); // { [dinnerId]: {attending, menu} }
   const [paymentMethod, setPaymentMethod] = useState("");
   const [paidByName, setPaidByName] = useState("");
+  useEffect(() => { setFieldErr((f) => (f.key ? { key: "", msg: "" } : f)); }, [nome, cognome, email, amico, referenteNome, referenteCognome, tentTypeId, tentHostNome, tentHostCognome, extras, arrivalDay, departureDay, shiftId, dinnerState, paymentMethod, paidByName]);
 
   // form gadget
   const [gName, setGName] = useState("");
@@ -295,25 +305,31 @@ export default function App() {
   async function submit(e) {
     e.preventDefault();
     setFormError("");
+    setFieldErr({ key: "", msg: "" });
     try {
-      if (!nome.trim() || !cognome.trim() || !email.trim()) { setFormError("Nome, cognome ed email sono obbligatori."); return; }
-      if (!isValidEmail(email)) { setFormError("Inserisci un'email valida."); return; }
-      if (!amico) { setFormError("Rispondi se sei un amico del Campo Mezzosangue o è la prima volta che partecipi."); return; }
-      if (amico === "si" && (!referenteNome.trim() || !referenteCognome.trim())) { setFormError("Scrivi nome e cognome della persona di riferimento."); return; }
-      if (!tentTypeId) { setFormError("Scegli il tipo di tenda."); return; }
-      if (tentRequiresHost && (!tentHostNome.trim() || !tentHostCognome.trim())) { setFormError("Scrivi nome e cognome di chi ti ospita in tenda."); return; }
+      if (!nome.trim()) { fail("nome", "Scrivi il nome."); return; }
+      if (!cognome.trim()) { fail("cognome", "Scrivi il cognome."); return; }
+      if (!email.trim()) { fail("email", "Scrivi la tua email."); return; }
+      if (!isValidEmail(email)) { fail("email", "Inserisci un'email valida."); return; }
+      if (!amico) { fail("amico", "Rispondi Sì o No."); return; }
+      if (amico === "si" && !referenteNome.trim()) { fail("refNome", "Scrivi il nome della persona di riferimento."); return; }
+      if (amico === "si" && !referenteCognome.trim()) { fail("refCognome", "Scrivi il cognome della persona di riferimento."); return; }
+      if (!tentTypeId) { fail("tent", "Scegli il tipo di tenda."); return; }
+      if (tentRequiresHost && !tentHostNome.trim()) { fail("hostNome", "Scrivi il nome di chi ti ospita in tenda."); return; }
+      if (tentRequiresHost && !tentHostCognome.trim()) { fail("hostCognome", "Scrivi il cognome di chi ti ospita in tenda."); return; }
       for (const x of config.extraItems) {
-        if (extras[x.id] === undefined || extras[x.id] === "") { setFormError(`Rispondi anche a "Numero ${x.label.toLowerCase()}".`); return; }
+        if (extras[x.id] === undefined || extras[x.id] === "") { fail("extra-" + x.id, "Scegli un numero (anche 0)."); return; }
       }
-      if (!arrivalDay || !departureDay) { setFormError("Scegli giorno di arrivo e di partenza."); return; }
-      if (!isStaff && !shiftId) { setFormError("Scegli un turno di pulizia (o segnala allo staff se sei esente)."); return; }
+      if (!arrivalDay) { fail("arrival", "Scegli il giorno di arrivo."); return; }
+      if (!departureDay) { fail("departure", "Scegli il giorno di partenza."); return; }
+      if (!isStaff && !shiftId) { fail("shift", "Scegli un turno di pulizia (se sei esente, segnalalo allo staff)."); return; }
       for (const d of config.dinners) {
         const ds = dinnerState[d.id];
-        if (!ds || ds.attending === undefined) { setFormError(`Rispondi se partecipi a "${d.name}".`); return; }
-        if (ds.attending && !ds.menu) { setFormError(`Scegli il menù per "${d.name}".`); return; }
+        if (!ds || ds.attending === undefined) { fail("dinner-" + d.id, "Rispondi se partecipi."); return; }
+        if (ds.attending && !ds.menu) { fail("dinner-" + d.id, "Scegli il menù."); return; }
       }
-      if (!paymentMethod) { setFormError("Scegli come pensi di pagare."); return; }
-      if (paymentMethod === "delegato" && !paidByName.trim()) { setFormError("Scrivi il nome di chi paga per te."); return; }
+      if (!paymentMethod) { fail("paym", "Scegli come pensi di pagare."); return; }
+      if (paymentMethod === "delegato" && !paidByName.trim()) { fail("paidBy", "Scrivi il nome di chi paga per te."); return; }
       if (!dupConfirmed && signups.some((s) => normEmail(s.email) === normEmail(email))) {
         setDupConfirmed(true);
         setFormError("Risulta già un'iscrizione con questa email. Se è un'altra persona o vuoi davvero iscriverti di nuovo, premi ancora \"Conferma adesione\". Se invece devi correggere l'iscrizione già fatta, scrivi allo staff.");
@@ -598,6 +614,7 @@ export default function App() {
     <div style={{ minHeight: "100vh", background: `linear-gradient(180deg, ${palette.pineDeep} 0%, ${palette.pine} 100%)`, fontFamily: "Inter, sans-serif", color: palette.ink }}>
       <style>{`
         ${FONT_IMPORT}
+        ${uiCss(palette)}
         .disp { font-family: 'Cinzel', serif; }
         .braid { height: 10px; background-image: repeating-linear-gradient(135deg, ${palette.emberBright} 0 6px, transparent 6px 12px), repeating-linear-gradient(45deg, ${palette.moss} 0 6px, transparent 6px 12px); background-position: 0 0, 0 100%; background-size: 100% 5px; background-repeat: repeat-x; opacity: 0.85; }
         input, select, textarea { font-family: 'Inter', sans-serif; }
@@ -625,51 +642,66 @@ export default function App() {
         </nav>
 
         {view === "form" && (
-          <div className="card" style={{ padding: 28 }}>
+          <div className="card formcard">
             {!config.iscrizioniAperte ? (
               <ClosedNotice palette={palette} note={config.closedNote} defaultText="Le iscrizioni al campo sono chiuse." />
             ) : justSubmitted ? (
-              <SuccessBlock palette={palette} onAgain={() => setJustSubmitted(false)} text="Ci vediamo al campo. Puoi registrare un altro membro del clan qui sotto." mailtoHref={mailtoForSignup(lastEntry)} summaryText={summaryForSignup(lastEntry)} />
+              <TicketSuccess palette={palette} logo={config.headerImageUrl} title="Campo Mezzosangue" subtitle="Montelago Celtic Festival"
+                name={lastEntry ? `${lastEntry.nome} ${lastEntry.cognome}` : ""}
+                rows={lastEntry ? [
+                  ["Al campo", lastEntry.arrivalDay && lastEntry.departureDay ? `da ${lastEntry.arrivalDay} a ${lastEntry.departureDay}` : ""],
+                  ["Tenda", (config.tentTypes.find((t) => t.id === lastEntry.tentTypeId)?.label || "").replace(/\s*\(.*\)\s*$/, "")],
+                  ["Turno", lastEntry.shiftId ? (() => { const sh = config.shifts.find((x) => x.id === lastEntry.shiftId); return sh ? `${sh.day} ${sh.time}` : ""; })() : (lastEntry.isStaff ? "esente (staff)" : "")],
+                  ["Cene", config.dinners.filter((d) => lastEntry.dinners?.[d.id]?.attending).map((d) => `${d.name} (${(lastEntry.dinners[d.id].menu || "normale").toLowerCase()})`).join(", ") || "nessuna"],
+                ] : []}
+                total={lastEntry ? num(lastEntry.total) : 0}
+                payHref={lastEntry && config.paypalMeLink && num(lastEntry.total) > 0 ? `${config.paypalMeLink.replace(/\/$/, "")}/${num(lastEntry.total)}` : null}
+                text="Ci vediamo al campo! Salva o copia il riepilogo qui sotto."
+                mailtoHref={mailtoForSignup(lastEntry)} summaryText={summaryForSignup(lastEntry)} onAgain={() => setJustSubmitted(false)} againLabel="Iscrivi un altro membro del clan" />
             ) : (
               <div>
-                <Field label="Nome" required><input value={nome} onChange={(e) => setNome(e.target.value)} style={inputStyle} /></Field>
-                <Field label="Cognome" required><input value={cognome} onChange={(e) => setCognome(e.target.value)} style={inputStyle} /></Field>
-                <Field label="Email" required><input type="email" value={email} onChange={(e) => setEmail(e.target.value)} style={inputStyle} /></Field>
-                {isStaff && (
-                  <div style={{ display: "flex", alignItems: "center", gap: 8, background: "#EAD9C4", border: `1px solid ${palette.ember}`, borderRadius: 4, padding: "8px 12px", marginBottom: 16, fontSize: 13.5 }}>
-                    <Shield size={16} color={palette.ember} />Riconosciuto come staff — esente dai turni di pulizia.
-                  </div>
-                )}
-                <Field label="Sei un amico del Campo Mezzosangue o è la prima volta che partecipi?" required>
-                  <div style={{ display: "flex", gap: 8 }}>
-                    <label style={checkRow}><input type="radio" name="amico" checked={amico === "no"} onChange={() => setAmico("no")} />No</label>
-                    <label style={checkRow}><input type="radio" name="amico" checked={amico === "si"} onChange={() => setAmico("si")} />Sì</label>
+                <Step n={1} title="Chi sei" icon={<Users size={20} />} first />
+                <div className="choices two" style={{ gap: "0 12px" }}>
+                  <Field label="Nome" required name="nome" error={errFor("nome")}><input value={nome} onChange={(e) => setNome(e.target.value)} style={inputStyle} autoComplete="given-name" /></Field>
+                  <Field label="Cognome" required name="cognome" error={errFor("cognome")}><input value={cognome} onChange={(e) => setCognome(e.target.value)} style={inputStyle} autoComplete="family-name" /></Field>
+                </div>
+                <Field label="Email" required name="email" error={errFor("email")}><input type="email" value={email} onChange={(e) => setEmail(e.target.value)} style={inputStyle} autoComplete="email" inputMode="email" /></Field>
+                {isStaff && <div className="note green"><Shield size={16} color={palette.pine} style={{ flex: "none", marginTop: 1 }} />Riconosciuto come staff — esente dai turni di pulizia.</div>}
+                <Field label="Sei un amico del Campo Mezzosangue o è la prima volta che partecipi?" required name="amico" error={errFor("amico")}>
+                  <div className="choices two">
+                    <Choice name="amico" checked={amico === "no"} onChange={() => setAmico("no")}>No</Choice>
+                    <Choice name="amico" checked={amico === "si"} onChange={() => setAmico("si")}>Sì</Choice>
                   </div>
                 </Field>
                 {amico === "si" && (
                   <>
-                    <Field label="Nome di riferimento della persona che conosci e ti ha invitato" required><input value={referenteNome} onChange={(e) => setReferenteNome(e.target.value)} style={inputStyle} /></Field>
-                    <Field label="Cognome di riferimento della persona che conosci e ti ha invitato" required><input value={referenteCognome} onChange={(e) => setReferenteCognome(e.target.value)} style={inputStyle} /></Field>
+                    <p className="step-d" style={{ marginTop: 0 }}>Chi conosci al campo e ti ha invitato?</p>
+                    <div className="choices two" style={{ gap: "0 12px" }}>
+                      <Field label="Nome" required name="refNome" error={errFor("refNome")}><input value={referenteNome} onChange={(e) => setReferenteNome(e.target.value)} style={inputStyle} /></Field>
+                      <Field label="Cognome" required name="refCognome" error={errFor("refCognome")}><input value={referenteCognome} onChange={(e) => setReferenteCognome(e.target.value)} style={inputStyle} /></Field>
+                    </div>
                   </>
                 )}
 
-                <div className="subhead">Tende e oggettistica</div>
-                <Field label="Tipo di tenda" required>
-                  <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
-                    {config.tentTypes.map((t) => (
-                      <label key={t.id} style={checkRow}><input type="radio" name="tent" checked={tentTypeId === t.id} onChange={() => setTentTypeId(t.id)} /><Tent size={15} style={{ color: palette.moss }} />{t.label}</label>
-                    ))}
+                <Step n={2} title="Tenda e attrezzatura" icon={<Tent size={20} />} />
+                <Field label="Tipo di tenda" required name="tent" error={errFor("tent")}>
+                  <div className="choices two">
+                    {config.tentTypes.map((t) => (<TentChoice key={t.id} tent={t} palette={palette} name="tent" checked={tentTypeId === t.id} onChange={() => setTentTypeId(t.id)} />))}
                   </div>
                 </Field>
                 {tentRequiresHost && (
                   <>
-                    <Field label="Nome della persona che ti ospita in tenda" required><input value={tentHostNome} onChange={(e) => setTentHostNome(e.target.value)} style={inputStyle} /></Field>
-                    <Field label="Cognome della persona che ti ospita in tenda" required><input value={tentHostCognome} onChange={(e) => setTentHostCognome(e.target.value)} style={inputStyle} /></Field>
+                    <p className="step-d" style={{ marginTop: 0 }}>Con chi dormi?</p>
+                    <div className="choices two" style={{ gap: "0 12px" }}>
+                      <Field label="Nome di chi ti ospita" required name="hostNome" error={errFor("hostNome")}><input value={tentHostNome} onChange={(e) => setTentHostNome(e.target.value)} style={inputStyle} /></Field>
+                      <Field label="Cognome di chi ti ospita" required name="hostCognome" error={errFor("hostCognome")}><input value={tentHostCognome} onChange={(e) => setTentHostCognome(e.target.value)} style={inputStyle} /></Field>
+                    </div>
                   </>
                 )}
-                <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12 }}>
+                <p className="step-d" style={{ marginTop: 4 }}>Cosa porti? Indica quanti pezzi (anche 0).</p>
+                <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(140px, 1fr))", gap: "0 12px" }}>
                   {config.extraItems.map((x) => (
-                    <Field key={x.id} label={`Numero ${x.label.toLowerCase()}`} required>
+                    <Field key={x.id} label={x.label} required name={"extra-" + x.id} error={errFor("extra-" + x.id)}>
                       <select value={extras[x.id] ?? ""} onChange={(e) => setExtra(x.id, e.target.value === "" ? "" : parseInt(e.target.value))} style={inputStyle}>
                         <option value="">Scegli…</option>
                         {QTY_OPTIONS.map((n) => <option key={n} value={n}>{n}</option>)}
@@ -678,15 +710,15 @@ export default function App() {
                   ))}
                 </div>
 
-                <div className="subhead">Arrivo e partenza</div>
-                <div style={{ display: "flex", gap: 12 }}>
-                  <Field label="Giorno di arrivo" required>
+                <Step n={3} title="Arrivo e partenza" icon={<CalendarDays size={20} />} />
+                <div className="choices two" style={{ gap: "0 12px" }}>
+                  <Field label="Giorno di arrivo" required name="arrival" error={errFor("arrival")}>
                     <select value={arrivalDay} onChange={(e) => setArrivalDay(e.target.value)} style={inputStyle}>
                       <option value="">Scegli…</option>
                       {config.arrivalOptions.map((d) => <option key={d} value={d}>{d}</option>)}
                     </select>
                   </Field>
-                  <Field label="Giorno di partenza" required>
+                  <Field label="Giorno di partenza" required name="departure" error={errFor("departure")}>
                     <select value={departureDay} onChange={(e) => setDepartureDay(e.target.value)} style={inputStyle}>
                       <option value="">Scegli…</option>
                       {config.departureOptions.map((d) => <option key={d} value={d}>{d}</option>)}
@@ -694,158 +726,171 @@ export default function App() {
                   </Field>
                 </div>
 
-                <div className="subhead">Turni di pulizia</div>
-                <p style={{ fontSize: 13, color: "#4a4636", marginTop: -4, marginBottom: 12 }}>{config.shiftsDescription}</p>
+                <Step n={4} title="Turno di pulizia" icon={<Sparkles size={20} />} />
+                {config.shiftsDescription && <p className="step-d">{config.shiftsDescription}</p>}
                 {!isStaff ? (
-                  <Field label="Scegli il tuo turno" required>
-                    <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+                  <Field label="Scegli il tuo turno" required name="shift" error={errFor("shift")}>
+                    <div className="choices two">
                       {config.shifts.map((s) => {
                         const taken = shiftCounts[s.id] || 0; const full = taken >= s.capacity;
-                        return (
-                          <label key={s.id} style={{ ...checkRow, opacity: full ? 0.45 : 1, cursor: full ? "not-allowed" : "pointer" }}>
-                            <input type="radio" name="shift" disabled={full} checked={shiftId === s.id} onChange={() => setShiftId(s.id)} />
-                            <span style={{ flex: 1 }}>{s.day} · {s.time}</span>
-                            <span style={{ fontSize: 12, color: palette.ember }}>{full ? "pieno" : `${taken}/${s.capacity}`}</span>
-                          </label>
-                        );
+                        return (<Choice key={s.id} name="shift" disabled={full} checked={shiftId === s.id} onChange={() => setShiftId(s.id)} aside={<Capacity taken={taken} cap={s.capacity} palette={palette} />}><b style={{ fontWeight: 600 }}>{s.day}</b><small>{s.time}</small></Choice>);
                       })}
                     </div>
                   </Field>
                 ) : (
-                  <div style={{ fontSize: 13.5, color: "#4a4636", marginBottom: 16 }}>Sei esente dai turni di pulizia.</div>
+                  <div className="note green"><Shield size={16} color={palette.pine} style={{ flex: "none", marginTop: 1 }} />Sei esente dai turni di pulizia.</div>
                 )}
 
-                <div className="subhead">Cene</div>
+                <Step n={5} title="Cene" icon={<UtensilsCrossed size={20} />} />
                 {config.dinners.map((d) => {
                   const ds = dinnerState[d.id] || {};
                   return (
-                    <Field key={d.id} label={d.name} required>
-                      {d.menu && <div style={{ fontSize: 12, color: "#5c5744", marginTop: -4, marginBottom: 6 }}>🍽️ {d.menu}</div>}
-                      <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-                        <label style={checkRow}><input type="radio" name={`din-${d.id}`} checked={ds.attending === false} onChange={() => setDinner(d.id, { attending: false, menu: undefined })} />Non partecipo</label>
-                        <label style={checkRow}><input type="radio" name={`din-${d.id}`} checked={ds.attending === true} onChange={() => setDinner(d.id, { attending: true })} /><UtensilsCrossed size={15} style={{ color: palette.moss }} />Partecipo</label>
-                        {ds.attending === true && (
-                          <select value={ds.menu || ""} onChange={(e) => setDinner(d.id, { menu: e.target.value })} style={{ ...inputStyle, width: 150 }}>
-                            <option value="">Scegli il menù…</option>
-                            <option value="Normale">Normale</option>
-                            <option value="Vegetariana">Vegetariana</option>
-                          </select>
-                        )}
+                    <Field key={d.id} label={`${d.name} · ${euro(dinnerPriceFor(d))}`} required name={"dinner-" + d.id} error={errFor("dinner-" + d.id)}>
+                      {d.menu && <div style={{ fontSize: 13, color: "#5c5744", margin: "-2px 0 8px" }}>🍽️ {d.menu}</div>}
+                      <div className="choices two">
+                        <Choice name={`din-${d.id}`} checked={ds.attending === true} onChange={() => setDinner(d.id, { attending: true })}>Partecipo</Choice>
+                        <Choice name={`din-${d.id}`} checked={ds.attending === false} onChange={() => setDinner(d.id, { attending: false, menu: undefined })}>Non partecipo</Choice>
                       </div>
+                      {ds.attending === true && (
+                        <div style={{ marginTop: 10, paddingLeft: 14, borderLeft: `3px solid ${palette.parchmentDeep}` }}>
+                          <div style={{ fontSize: 12.5, fontWeight: 700, color: "#3a3527", marginBottom: 6 }}>Che menù?</div>
+                          <div className="choices two">
+                            <Choice name={`menu-${d.id}`} checked={ds.menu === "Normale"} onChange={() => setDinner(d.id, { menu: "Normale" })}>Normale</Choice>
+                            <Choice name={`menu-${d.id}`} checked={ds.menu === "Vegetariana"} onChange={() => setDinner(d.id, { menu: "Vegetariana" })}>Vegetariana</Choice>
+                          </div>
+                        </div>
+                      )}
                     </Field>
                   );
                 })}
 
                 {(config.annualGadget.title || config.annualGadget.description || config.annualGadget.imageUrl) && (
-                  <>
-                    <div className="subhead">{config.annualGadget.title || "Il gadget dell'anno"}</div>
-                    {config.annualGadget.imageUrl && <img src={config.annualGadget.imageUrl} alt="Gadget dell'anno" style={{ maxWidth: "100%", borderRadius: 4, marginBottom: 10, display: "block" }} />}
-                    {config.annualGadget.description && <p style={{ fontSize: 13.5, color: "#4a4636", marginBottom: 10 }}>{config.annualGadget.description}</p>}
-                  </>
+                  <div style={{ display: "flex", gap: 16, alignItems: "center", flexWrap: "wrap", background: palette.pine, color: palette.parchment, borderRadius: 10, padding: 16, margin: "28px 0 4px" }}>
+                    {config.annualGadget.imageUrl && <img src={config.annualGadget.imageUrl} alt="Gadget dell'anno" style={{ width: 110, height: 110, objectFit: "cover", borderRadius: 8, flex: "none" }} />}
+                    <div style={{ flex: "1 1 200px" }}>
+                      <div style={{ fontSize: 11, letterSpacing: 1.5, textTransform: "uppercase", opacity: .75 }}>Il gadget dell'anno</div>
+                      <div className="disp" style={{ fontSize: 20, fontWeight: 700, margin: "2px 0 6px" }}>{config.annualGadget.title || "Gadget del campo"}</div>
+                      {config.annualGadget.description && <div style={{ fontSize: 13.5, opacity: .9, lineHeight: 1.45 }}>{config.annualGadget.description}</div>}
+                    </div>
+                  </div>
                 )}
 
-                <div className="subhead"><Wallet size={15} style={{ marginRight: 6, verticalAlign: -2 }} />Pagamento</div>
-                <div style={{ background: "#FBF8F1", border: "1px solid #C9BC9C", borderRadius: 4, padding: 14, marginBottom: 18 }}>
-                  <div style={{ fontSize: 13.5, marginBottom: 4 }}>Quota campo: €{quotaFor().toFixed(2)}</div>
+                <Step n={6} title="Pagamento" icon={<Wallet size={20} />} />
+                <div className="paybox">
+                  <div className="paybox-row"><span>Quota campo</span><span>{euro(quotaFor())}</span></div>
                   {config.dinners.filter((d) => dinnerState[d.id]?.attending).map((d) => (
-                    <div key={d.id} style={{ fontSize: 13.5, marginBottom: 4 }}>{d.name}: €{dinnerPriceFor(d).toFixed(2)}</div>
+                    <div key={d.id} className="paybox-row"><span>{d.name}{dinnerState[d.id]?.menu ? ` (${dinnerState[d.id].menu.toLowerCase()})` : ""}</span><span>{euro(dinnerPriceFor(d))}</span></div>
                   ))}
-                  <div style={{ fontSize: 16, fontWeight: 700, marginTop: 8, color: palette.pine }}>Totale: €{total.toFixed(2)}</div>
+                  <div className="paybox-tot"><span>Totale</span><b>{euro(total)}</b></div>
                   {paypalHref ? (
-                    <>
-                      <a href={paypalHref} target="_blank" rel="noopener noreferrer" style={{ ...primaryBtn(palette), display: "inline-block", textDecoration: "none", marginTop: 10 }}>Paga con PayPal</a>
+                    <div style={{ marginTop: 12 }}>
+                      <a href={paypalHref} target="_blank" rel="noopener noreferrer" className="cta" style={{ display: "inline-block", textDecoration: "none" }}>Paga con PayPal</a>
                       <div style={{ fontSize: 11.5, color: "#7a7460", marginTop: 6 }}>Invia il pagamento come "Amici e familiari" per evitare commissioni.</div>
-                    </>
+                    </div>
                   ) : (
                     <div style={{ fontSize: 12, color: "#7a7460", marginTop: 8 }}>Link PayPal non ancora configurato dallo staff.</div>
                   )}
                   {config.paypalEmail && <div style={{ fontSize: 12, color: "#5c5744", marginTop: 8 }}>Se il tasto non funziona, puoi inviare il pagamento anche direttamente su PayPal all'indirizzo <strong>{config.paypalEmail}</strong>.</div>}
                 </div>
-
-                <Field label="Come pensi di pagare?" required>
-                  <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
-                    <label style={checkRow}><input type="radio" name="paym" checked={paymentMethod === "paypal"} onChange={() => setPaymentMethod("paypal")} />Con PayPal, io stesso/a</label>
-                    <label style={checkRow}><input type="radio" name="paym" checked={paymentMethod === "delegato"} onChange={() => setPaymentMethod("delegato")} />Paga un altro componente del clan tramite PayPal</label>
+                <Field label="Come pensi di pagare?" required name="paym" error={errFor("paym")}>
+                  <div className="choices two">
+                    <Choice name="paym" checked={paymentMethod === "paypal"} onChange={() => setPaymentMethod("paypal")}>Con PayPal, io stesso/a</Choice>
+                    <Choice name="paym" checked={paymentMethod === "delegato"} onChange={() => setPaymentMethod("delegato")}>Paga per me un altro componente del clan</Choice>
                   </div>
                 </Field>
                 {paymentMethod === "delegato" && (
-                  <Field label="Nome e cognome di chi paga per te" required><input value={paidByName} onChange={(e) => setPaidByName(e.target.value)} style={inputStyle} /></Field>
+                  <Field label="Nome e cognome di chi paga per te" required name="paidBy" error={errFor("paidBy")}><input value={paidByName} onChange={(e) => setPaidByName(e.target.value)} style={inputStyle} /></Field>
                 )}
 
-                {formError && <div ref={errorRef} style={{ background: "#F6DCC9", border: `2px solid ${palette.ember}`, color: palette.ember, fontWeight: 700, fontSize: 14.5, padding: "12px 14px", borderRadius: 4, marginBottom: 16 }}>⚠️ {formError}</div>}
-                <button type="button" onClick={submit} disabled={saving} style={{ ...primaryBtn(palette), width: "100%" }}>{saving ? "Registrazione…" : "Conferma adesione"}</button>
+                {formError && <div ref={errorRef} style={{ background: "#F6DCC9", border: `2px solid ${palette.ember}`, color: palette.ember, fontWeight: 700, fontSize: 14.5, padding: "12px 14px", borderRadius: 8, marginBottom: 4 }}>⚠️ {formError}</div>}
+                <PayBar total={total} label="Conferma adesione" busy={saving} busyLabel="Registrazione…" onClick={submit} />
               </div>
             )}
           </div>
         )}
 
         {view === "gadget" && (
-          <div className="card" style={{ padding: 28 }}>
+          <div className="card formcard">
             {!config.gadgetAperto ? (
               <ClosedNotice palette={palette} note={config.closedNote} defaultText="Gli ordini per maglie, felpe e gadget sono chiusi." />
             ) : gadgetSubmitted ? (
-              <SuccessBlock palette={palette} onAgain={() => setGadgetSubmitted(false)} text="Ordine registrato. Puoi inserire un altro ordine qui sotto." mailtoHref={mailtoForOrder(lastOrderEntry)} summaryText={summaryForOrder(lastOrderEntry)} />
+              <TicketSuccess palette={palette} heading="Ordine registrato!" logo={config.headerImageUrl} title="Gadget Campo Mezzosangue" subtitle="Montelago Celtic Festival"
+                name={lastOrderEntry ? lastOrderEntry.name : ""}
+                rows={lastOrderEntry ? lastOrderEntry.items.map((it, i) => [i === 0 ? "Articoli" : " ".repeat(i), `${it.qty} × ${it.itemName}${it.size ? " " + it.size : ""}${it.color ? " · " + it.color : ""}`]) : []}
+                total={lastOrderEntry ? num(lastOrderEntry.total) : 0}
+                payHref={lastOrderEntry && config.paypalMeLink && num(lastOrderEntry.total) > 0 ? `${config.paypalMeLink.replace(/\/$/, "")}/${num(lastOrderEntry.total)}` : null}
+                text="Grazie! Ritiri i gadget al campo."
+                mailtoHref={mailtoForOrder(lastOrderEntry)} summaryText={summaryForOrder(lastOrderEntry)} onAgain={() => setGadgetSubmitted(false)} againLabel="Nuovo ordine" />
             ) : (
               <div>
-                <Field label="Nome e cognome" required><input value={gName} onChange={(e) => setGName(e.target.value)} style={inputStyle} /></Field>
-                <Field label="Email" required><input type="email" value={gEmail} onChange={(e) => setGEmail(e.target.value)} style={inputStyle} /></Field>
-                {gStaffEntry && (
-                  <div style={{ display: "flex", alignItems: "center", gap: 8, background: "#EAD9C4", border: `1px solid ${palette.ember}`, borderRadius: 4, padding: "8px 12px", marginBottom: 16, fontSize: 13.5 }}>
-                    <Shield size={16} color={palette.ember} />Riconosciuto come staff — eventuali prezzi personalizzati sono già applicati qui sotto.
-                  </div>
-                )}
+                <Step n={1} title="Chi ordina" icon={<Users size={20} />} first />
+                <Field label="Nome e cognome" required><input value={gName} onChange={(e) => setGName(e.target.value)} style={inputStyle} autoComplete="name" /></Field>
+                <Field label="Email" required><input type="email" value={gEmail} onChange={(e) => setGEmail(e.target.value)} style={inputStyle} autoComplete="email" inputMode="email" /></Field>
+                {gStaffEntry && <div className="note green"><Shield size={16} color={palette.pine} style={{ flex: "none", marginTop: 1 }} />Riconosciuto come staff — eventuali prezzi personalizzati sono già applicati qui sotto.</div>}
 
-                <Field label="Aggiungi articolo">
-                  <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "flex-start" }}>
-                    <select value={curItem} onChange={(e) => { setCurItem(e.target.value); setCurSize(""); setCurColor(""); }} style={{ ...inputStyle, flex: "1 1 140px" }}>
-                      <option value="">Articolo…</option>
-                      {config.merchItems.map((m) => <option key={m.id} value={m.id}>{m.name}{m.price ? ` (€${merchPriceFor(m).toFixed(2)})` : ""}</option>)}
-                    </select>
-                    {selectedMerch && splitList(selectedMerch.sizes).length > 0 && (
-                      <select value={curSize} onChange={(e) => setCurSize(e.target.value)} style={{ ...inputStyle, width: 90 }}>
-                        <option value="">Taglia…</option>
-                        {splitList(selectedMerch.sizes).map((s) => <option key={s} value={s}>{s}</option>)}
-                      </select>
-                    )}
-                    {selectedMerch && splitList(selectedMerch.colors).length > 0 && (
-                      <select value={curColor} onChange={(e) => setCurColor(e.target.value)} style={{ ...inputStyle, width: 130 }}>
-                        <option value="">Colore…</option>
-                        {splitList(selectedMerch.colors).map((c) => <option key={c} value={c}>{c}</option>)}
-                      </select>
-                    )}
-                    <input type="number" min={1} value={curQty} onChange={(e) => setCurQty(parseInt(e.target.value) || 1)} style={{ ...inputStyle, width: 64 }} />
-                    <button type="button" onClick={addToCart} style={ghostBtn(palette)}><Plus size={14} /></button>
-                  </div>
-                </Field>
-
-                {cart.length > 0 && (
-                  <div style={{ marginBottom: 18 }}>
-                    <div style={{ fontSize: 13, fontWeight: 600, marginBottom: 6, color: "#3a3527" }}>Carrello</div>
-                    {cart.map((c) => {
-                      const lineTotal = num(c.price) * c.qty;
-                      return (
-                        <div key={c.id} style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 13.5, padding: "6px 9px", border: "1px solid #C9BC9C", borderRadius: 4, background: "#FBF8F1", marginBottom: 6 }}>
-                          <span style={{ flex: 1 }}>{c.itemName}{c.size ? ` · ${c.size}` : ""}{c.color ? ` · ${c.color}` : ""} × {c.qty}{c.price ? ` — €${lineTotal.toFixed(2)}` : ""}</span>
-                          <button type="button" onClick={() => removeFromCart(c.id)} style={iconBtn}><Trash2 size={14} /></button>
+                <Step n={2} title="Scegli i gadget" icon={<ShoppingBag size={20} />} />
+                <div className="choices two" style={{ marginBottom: 14 }}>
+                  {config.merchItems.map((m) => (
+                    <Choice key={m.id} name="merch" checked={curItem === m.id} onChange={() => { setCurItem(m.id); setCurSize(""); setCurColor(""); setCurQty(1); }} aside={m.price ? <span className="big-price" style={{ fontSize: 17, margin: 0, minWidth: 0 }}>{euro(merchPriceFor(m))}</span> : null}>
+                      {m.name}{splitList(m.colors).length > 0 && <small>{splitList(m.colors).join(" · ")}</small>}
+                    </Choice>
+                  ))}
+                </div>
+                {selectedMerch && (
+                  <div style={{ background: "#F3EAD7", border: "1px solid #DCCFAE", borderRadius: 10, padding: 14, marginBottom: 18 }}>
+                    {splitList(selectedMerch.sizes).length > 0 && (
+                      <div style={{ marginBottom: 12 }}>
+                        <div style={{ fontSize: 12.5, fontWeight: 700, color: "#3a3527", marginBottom: 6 }}>Taglia</div>
+                        <div className="choices row" style={{ gridTemplateColumns: "repeat(auto-fill, minmax(64px, 1fr))" }}>
+                          {splitList(selectedMerch.sizes).map((sz) => <Choice key={sz} name="size" checked={curSize === sz} onChange={() => setCurSize(sz)}>{sz}</Choice>)}
                         </div>
-                      );
-                    })}
-                    <div style={{ background: "#FBF8F1", border: "1px solid #C9BC9C", borderRadius: 4, padding: 14, marginTop: 10 }}>
-                      <div style={{ fontSize: 16, fontWeight: 700, color: palette.pine }}>Totale: €{cartTotal.toFixed(2)}</div>
-                      {gadgetPaypalHref ? (
-                        <>
-                          <a href={gadgetPaypalHref} target="_blank" rel="noopener noreferrer" style={{ ...primaryBtn(palette), display: "inline-block", textDecoration: "none", marginTop: 10 }}>Paga con PayPal</a>
-                          <div style={{ fontSize: 11.5, color: "#7a7460", marginTop: 6 }}>Invia il pagamento come "Amici e familiari" per evitare commissioni.</div>
-                        </>
-                      ) : (
-                        <div style={{ fontSize: 12, color: "#7a7460", marginTop: 8 }}>{config.paypalMeLink ? "Imposta un prezzo sugli articoli per calcolare il totale." : "Link PayPal non ancora configurato dallo staff."}</div>
-                      )}
+                      </div>
+                    )}
+                    {splitList(selectedMerch.colors).length > 0 && (
+                      <div style={{ marginBottom: 12 }}>
+                        <div style={{ fontSize: 12.5, fontWeight: 700, color: "#3a3527", marginBottom: 6 }}>Colore</div>
+                        <div className="choices row">
+                          {splitList(selectedMerch.colors).map((c) => <Choice key={c} name="color" checked={curColor === c} onChange={() => setCurColor(c)}>{c}</Choice>)}
+                        </div>
+                      </div>
+                    )}
+                    <div style={{ display: "flex", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
+                      <div style={{ display: "flex", alignItems: "center", border: "1.5px solid #CDBF9E", borderRadius: 24, background: "#FBF8F1", overflow: "hidden" }}>
+                        <button type="button" aria-label="Meno" onClick={() => setCurQty(Math.max(1, curQty - 1))} style={qtyBtn}>−</button>
+                        <span style={{ minWidth: 30, textAlign: "center", fontWeight: 700 }}>{curQty}</span>
+                        <button type="button" aria-label="Più" onClick={() => setCurQty(Math.min(20, curQty + 1))} style={qtyBtn}>+</button>
+                      </div>
+                      <button type="button" onClick={addToCart} style={{ ...primaryBtn(palette), borderRadius: 24, display: "inline-flex", alignItems: "center", gap: 6 }}><Plus size={16} />Aggiungi al carrello</button>
                     </div>
                   </div>
                 )}
 
-                {gadgetError && <div style={{ background: "#F6DCC9", border: `2px solid ${palette.ember}`, color: palette.ember, fontWeight: 700, fontSize: 14.5, padding: "12px 14px", borderRadius: 4, marginBottom: 16 }}>⚠️ {gadgetError}</div>}
-                <button type="button" onClick={submitOrder} disabled={savingOrder} style={{ ...primaryBtn(palette), width: "100%" }}>{savingOrder ? "Invio in corso…" : "Conferma ordine"}</button>
+                {cart.length > 0 && (
+                  <>
+                    <Step n={3} title="Il tuo carrello" icon={<Wallet size={20} />} />
+                    <div className="paybox">
+                      {cart.map((c) => (
+                        <div key={c.id} className="paybox-row" style={{ alignItems: "center", gap: 8 }}>
+                          <span style={{ flex: 1 }}>{c.qty} × {c.itemName}{c.size ? ` · ${c.size}` : ""}{c.color ? ` · ${c.color}` : ""}</span>
+                          <span>{c.price ? euro(num(c.price) * c.qty) : ""}</span>
+                          <button type="button" aria-label="Togli dal carrello" onClick={() => removeFromCart(c.id)} style={iconBtn}><Trash2 size={15} /></button>
+                        </div>
+                      ))}
+                      <div className="paybox-tot"><span>Totale</span><b>{euro(cartTotal)}</b></div>
+                      {gadgetPaypalHref ? (
+                        <div style={{ marginTop: 12 }}>
+                          <a href={gadgetPaypalHref} target="_blank" rel="noopener noreferrer" className="cta" style={{ display: "inline-block", textDecoration: "none" }}>Paga con PayPal</a>
+                          <div style={{ fontSize: 11.5, color: "#7a7460", marginTop: 6 }}>Invia il pagamento come "Amici e familiari" per evitare commissioni.</div>
+                        </div>
+                      ) : (
+                        <div style={{ fontSize: 12, color: "#7a7460", marginTop: 8 }}>{config.paypalMeLink ? "Imposta un prezzo sugli articoli per calcolare il totale." : "Link PayPal non ancora configurato dallo staff."}</div>
+                      )}
+                    </div>
+                  </>
+                )}
+
+                {gadgetError && <div style={{ background: "#F6DCC9", border: `2px solid ${palette.ember}`, color: palette.ember, fontWeight: 700, fontSize: 14.5, padding: "12px 14px", borderRadius: 8, marginBottom: 4 }}>⚠️ {gadgetError}</div>}
+                <PayBar total={cartTotal} label="Conferma ordine" busy={savingOrder} busyLabel="Invio in corso…" onClick={submitOrder} />
               </div>
             )}
           </div>
@@ -1125,8 +1170,8 @@ function SuccessBlock({ palette, onAgain, text, mailtoHref, summaryText }) {
     </div>
   );
 }
-function Field({ label, hint, required, children }) {
-  return (<div style={{ marginBottom: 18 }}><label style={{ display: "block", fontSize: 13, fontWeight: required ? 800 : 600, marginBottom: 6, color: "#3a3527" }}>{label}{required && <span style={{ color: "#B0512E" }}> *</span>}</label>{children}{hint && <div style={{ fontSize: 11.5, color: "#7a7460", marginTop: 4 }}>{hint}</div>}</div>);
+function Field({ label, hint, required, children, name, error }) {
+  return (<div data-field={name} className={"field" + (error ? " err" : "")} style={{ marginBottom: 18 }}><label style={{ display: "block", fontSize: 13, fontWeight: required ? 800 : 600, marginBottom: 6, color: "#3a3527" }}>{label}{required && <span style={{ color: "#B0512E" }}> *</span>}</label>{children}{error && <div className="err-msg">⚠️ {error}</div>}{hint && <div style={{ fontSize: 11.5, color: "#7a7460", marginTop: 4 }}>{hint}</div>}</div>);
 }
 function SectionTitle({ icon, title, palette }) {
   return <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 14, color: palette.pine }}>{icon}<h3 className="disp" style={{ fontSize: 17, margin: 0 }}>{title}</h3></div>;
@@ -1142,6 +1187,7 @@ function SwitchRow({ label, value, onChange, palette }) {
   );
 }
 
+const qtyBtn = { border: "none", background: "transparent", width: 38, height: 38, fontSize: 20, fontWeight: 700, color: "#213A2E", cursor: "pointer" };
 const inputStyle = { width: "100%", padding: "9px 11px", border: "1px solid #C9BC9C", borderRadius: 4, fontSize: 14, marginBottom: 0, background: "#FBF8F1", color: "#241F17" };
 const checkRow = { display: "flex", alignItems: "center", gap: 8, fontSize: 13.5, padding: "7px 9px", border: "1px solid #C9BC9C", borderRadius: 4, background: "#FBF8F1", cursor: "pointer" };
 const th = { padding: "6px 8px", fontWeight: 600, color: "#4a4636" };
