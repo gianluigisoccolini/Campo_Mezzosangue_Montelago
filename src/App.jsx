@@ -2,7 +2,7 @@ import React, { useState, useEffect, useMemo, useCallback, useRef } from "react"
 import * as XLSX from "xlsx";
 import { Flame, Shield, Users, Tent, UtensilsCrossed, Sparkles, Check, Plus, Trash2, Lock, ScrollText, ShoppingBag, Download, ToggleLeft, ToggleRight, Wallet, CalendarDays } from "lucide-react";
 import { supabase, supabaseReady } from "./supabaseClient";
-import { uiCss, Step, Choice, Capacity, TentChoice, PayBar, TicketSuccess, euro } from "./ui.jsx";
+import { uiCss, Step, Choice, Capacity, TentChoice, PayBar, TicketSuccess, PayPalButton, euro, addDays, sameName } from "./ui.jsx";
 
 // Shim di storage che legge/scrive su una tabella Supabase (app_data: id, value).
 // Se Supabase non è configurato (variabili d'ambiente mancanti), usa localStorage
@@ -115,6 +115,9 @@ const DEFAULT_CONFIG = {
     { id: "e6", label: "Gazebi" },
     { id: "e7", label: "Teli ombreggianti" },
   ],
+  referenti: [],          // referenti dei gruppi (es. "Lucone", "Fabrizio (Trieste)")
+  campStartDate: "",      // data del martedì del campo (AAAA-MM-GG), per il calendario
+  campLocation: "Montelago Celtic Festival",
   arrivalOptions: ["Martedì", "Mercoledì", "Giovedì", "Venerdì", "Sabato"],
   departureOptions: ["Giovedì", "Venerdì", "Sabato", "Domenica"],
   shiftsDescription: "Un modo per contribuire tutti quanti al buon mantenimento del campo. Le attività maggiori saranno quelle di sostituire i sacchi pieni (facciamo la raccolta differenziata), mantenere un buon ordine generale e ricordare a tutti di buttare cartacce e mozziconi nei posti giusti :-)",
@@ -183,6 +186,13 @@ export default function App() {
   // form iscrizione
   const [nome, setNome] = useState("");
   const [cognome, setCognome] = useState("");
+  const [soprannome, setSoprannome] = useState("");
+  const [gruppoRef, setGruppoRef] = useState("");
+  const [arrivalTime, setArrivalTime] = useState("");
+  const [departureTime, setDepartureTime] = useState("");
+  const [paidByNome, setPaidByNome] = useState("");
+  const [paidByCognome, setPaidByCognome] = useState("");
+  const [lastAlsoFor, setLastAlsoFor] = useState([]);
   const [amico, setAmico] = useState("");
   const [referenteNome, setReferenteNome] = useState("");
   const [referenteCognome, setReferenteCognome] = useState("");
@@ -197,10 +207,12 @@ export default function App() {
   const [dinnerState, setDinnerState] = useState({}); // { [dinnerId]: {attending, menu} }
   const [paymentMethod, setPaymentMethod] = useState("");
   const [paidByName, setPaidByName] = useState("");
-  useEffect(() => { setFieldErr((f) => (f.key ? { key: "", msg: "" } : f)); }, [nome, cognome, email, amico, referenteNome, referenteCognome, tentTypeId, tentHostNome, tentHostCognome, extras, arrivalDay, departureDay, shiftId, dinnerState, paymentMethod, paidByName]);
+  useEffect(() => { setFieldErr((f) => (f.key ? { key: "", msg: "" } : f)); }, [nome, cognome, email, amico, referenteNome, referenteCognome, tentTypeId, tentHostNome, tentHostCognome, extras, arrivalDay, departureDay, arrivalTime, departureTime, shiftId, dinnerState, paymentMethod, paidByNome, paidByCognome, gruppoRef]);
 
   // form gadget
-  const [gName, setGName] = useState("");
+  const [gNome, setGNome] = useState("");
+  const [gCognome, setGCognome] = useState("");
+  const [gSoprannome, setGSoprannome] = useState("");
   const [gEmail, setGEmail] = useState("");
   const [cart, setCart] = useState([]);
   const [curItem, setCurItem] = useState("");
@@ -320,8 +332,12 @@ export default function App() {
       for (const x of config.extraItems) {
         if (extras[x.id] === undefined || extras[x.id] === "") { fail("extra-" + x.id, "Scegli un numero (anche 0)."); return; }
       }
+      if (config.referenti.length > 0 && !gruppoRef) { fail("gruppo", "Scegli il referente del tuo gruppo (o \"Nessuno\")."); return; }
       if (!arrivalDay) { fail("arrival", "Scegli il giorno di arrivo."); return; }
+      if (!arrivalTime) { fail("arrivalTime", "Scegli verso che ora arrivi (anche \"Non lo so ancora\")."); return; }
       if (!departureDay) { fail("departure", "Scegli il giorno di partenza."); return; }
+      if (!departureTime) { fail("departureTime", "Scegli verso che ora riparti (anche \"Non lo so ancora\")."); return; }
+      if ((DAY_INDEX[departureDay.toLowerCase()] ?? 9) < (DAY_INDEX[arrivalDay.toLowerCase()] ?? 0)) { fail("departure", "La partenza è prima dell'arrivo: controlla i giorni."); return; }
       if (!isStaff && !shiftId) { fail("shift", "Scegli un turno di pulizia (se sei esente, segnalalo allo staff)."); return; }
       for (const d of config.dinners) {
         const ds = dinnerState[d.id];
@@ -329,7 +345,8 @@ export default function App() {
         if (ds.attending && !ds.menu) { fail("dinner-" + d.id, "Scegli il menù."); return; }
       }
       if (!paymentMethod) { fail("paym", "Scegli come pensi di pagare."); return; }
-      if (paymentMethod === "delegato" && !paidByName.trim()) { fail("paidBy", "Scrivi il nome di chi paga per te."); return; }
+      if (paymentMethod === "delegato" && !paidByNome.trim()) { fail("paidByNome", "Scrivi il nome di chi paga per te."); return; }
+      if (paymentMethod === "delegato" && !paidByCognome.trim()) { fail("paidByCognome", "Scrivi il cognome di chi paga per te."); return; }
       if (!dupConfirmed && signups.some((s) => normEmail(s.email) === normEmail(email))) {
         setDupConfirmed(true);
         setFormError("Risulta già un'iscrizione con questa email. Se è un'altra persona o vuoi davvero iscriverti di nuovo, premi ancora \"Conferma adesione\". Se invece devi correggere l'iscrizione già fatta, scrivi allo staff.");
@@ -338,14 +355,17 @@ export default function App() {
       setSaving(true);
       const entry = {
         id: uid(), timestamp: new Date().toISOString(),
-        nome: nome.trim(), cognome: cognome.trim(), email: email.trim(),
+        nome: nome.trim(), cognome: cognome.trim(), soprannome: soprannome.trim(), email: email.trim(),
+        gruppoReferente: gruppoRef === "__nessuno" ? "" : gruppoRef,
         amico, referenteNome: amico === "si" ? referenteNome.trim() : "", referenteCognome: amico === "si" ? referenteCognome.trim() : "",
-        tentTypeId, tentHostNome: tentRequiresHost ? tentHostNome.trim() : "", tentHostCognome: tentRequiresHost ? tentHostCognome.trim() : "", extras, arrivalDay, departureDay,
+        tentTypeId, tentHostNome: tentRequiresHost ? tentHostNome.trim() : "", tentHostCognome: tentRequiresHost ? tentHostCognome.trim() : "", extras, arrivalDay, departureDay, arrivalTime, departureTime,
         shiftId: isStaff ? null : shiftId, isStaff,
         dinners: dinnerState, total,
-        paymentMethod, paidByName: paymentMethod === "delegato" ? paidByName.trim() : "", paid: false,
+        paymentMethod,
+        paidByNome: paymentMethod === "delegato" ? paidByNome.trim() : "", paidByCognome: paymentMethod === "delegato" ? paidByCognome.trim() : "",
+        paidByName: paymentMethod === "delegato" ? `${paidByNome.trim()} ${paidByCognome.trim()}` : "", paid: false,
       };
-      await mutateSignups((list) => {
+      const saved = await mutateSignups((list) => {
         if (entry.shiftId) {
           const sh = config.shifts.find((x) => x.id === entry.shiftId);
           const taken = list.filter((x) => x.shiftId === entry.shiftId).length;
@@ -353,11 +373,14 @@ export default function App() {
         }
         return [...list, entry];
       });
-      postToSheet("Iscrizioni", { ID: entry.id, ...signupToRow(entry) });
+      // persone già iscritte che hanno indicato questa persona come "chi paga per me"
+      const alsoFor = entry.paymentMethod === "paypal" ? saved.filter((x) => x.id !== entry.id && !x.paid && isPaidBy(x, entry.nome, entry.cognome)) : [];
+      postToSheet("Iscrizioni", { ID: entry.id, ...signupToRow(entry), _email: config.sheetWebhookUrl ? emailForSignup(entry, alsoFor) : undefined });
       setSaving(false);
       setJustSubmitted(true);
       setLastEntry(entry);
-      setNome(""); setCognome(""); setEmail(""); setAmico(""); setReferenteNome(""); setReferenteCognome(""); setTentTypeId(""); setTentHostNome(""); setTentHostCognome(""); setExtras({}); setArrivalDay(""); setDepartureDay(""); setShiftId(""); setDinnerState({}); setPaymentMethod(""); setPaidByName("");
+      setLastAlsoFor(alsoFor);
+      setNome(""); setCognome(""); setSoprannome(""); setGruppoRef(""); setArrivalTime(""); setDepartureTime(""); setPaidByNome(""); setPaidByCognome(""); setEmail(""); setAmico(""); setReferenteNome(""); setReferenteCognome(""); setTentTypeId(""); setTentHostNome(""); setTentHostCognome(""); setExtras({}); setArrivalDay(""); setDepartureDay(""); setShiftId(""); setDinnerState({}); setPaymentMethod(""); setPaidByName("");
     } catch (err) {
       console.error(err);
       setSaving(false);
@@ -382,11 +405,12 @@ export default function App() {
   async function submitOrder(e) {
     e.preventDefault();
     setGadgetError("");
-    if (!gName.trim()) { setGadgetError("Nome e cognome sono obbligatori."); return; }
+    if (!gNome.trim()) { setGadgetError("Scrivi il nome."); return; }
+    if (!gCognome.trim()) { setGadgetError("Scrivi il cognome."); return; }
     if (!gEmail.trim() || !isValidEmail(gEmail)) { setGadgetError("Inserisci un'email valida."); return; }
     if (cart.length === 0) { setGadgetError("Aggiungi almeno un articolo al carrello."); return; }
     if (savingOrder) return;
-    const entry = { id: uid(), timestamp: new Date().toISOString(), name: gName.trim(), email: gEmail.trim(), items: cart, paid: false, total: cartTotal, isStaff: !!gStaffEntry };
+    const entry = { id: uid(), timestamp: new Date().toISOString(), nome: gNome.trim(), cognome: gCognome.trim(), soprannome: gSoprannome.trim(), name: fullName(gNome, gCognome, gSoprannome), email: gEmail.trim(), items: cart, paid: false, total: cartTotal, isStaff: !!gStaffEntry };
     setSavingOrder(true);
     try {
       await mutateOrders((list) => [...list, entry]);
@@ -397,10 +421,10 @@ export default function App() {
       return;
     }
     setSavingOrder(false);
-    orderToRows(entry).forEach((r) => postToSheet("Ordini gadget", r));
+    orderToRows(entry).forEach((r, i) => postToSheet("Ordini gadget", i === 0 && config.sheetWebhookUrl ? { ...r, _email: emailForOrder(entry) } : r));
     setGadgetSubmitted(true);
     setLastOrderEntry(entry);
-    setGName(""); setGEmail(""); setCart([]);
+    setGNome(""); setGCognome(""); setGSoprannome(""); setGEmail(""); setCart([]);
   }
 
   function tryAdminCode(e) { if (e) e.preventDefault(); if (codeInput.trim().toLowerCase() === ADMIN_CODE.toLowerCase()) { setAdminAuthed(true); setCodeError(false); } else setCodeError(true); }
@@ -475,7 +499,8 @@ export default function App() {
 
   function signupToRow(s) {
     const row = {
-      Nome: s.nome, Cognome: s.cognome, Email: s.email,
+      Nome: s.nome, Cognome: s.cognome, Soprannome: s.soprannome || "", Email: s.email,
+      "Referente gruppo": s.gruppoReferente || "",
       "Prima volta": s.amico === "si" ? "Sì" : "No",
       "Invitato da": s.amico === "si" ? `${s.referenteNome} ${s.referenteCognome}` : "",
       Staff: s.isStaff ? "Sì" : "No",
@@ -483,17 +508,17 @@ export default function App() {
       "Ospitato da": s.tentHostNome || s.tentHostCognome ? `${s.tentHostNome} ${s.tentHostCognome}` : "",
     };
     config.extraItems.forEach((x) => { row[x.label] = s.extras?.[x.id] ?? 0; });
-    row["Arrivo"] = s.arrivalDay; row["Partenza"] = s.departureDay;
+    row["Arrivo"] = s.arrivalDay; row["Ora arrivo"] = s.arrivalTime || ""; row["Partenza"] = s.departureDay; row["Ora partenza"] = s.departureTime || "";
     row["Turno"] = s.shiftId ? (() => { const sh = config.shifts.find((sh) => sh.id === s.shiftId); return sh ? `${sh.day} ${sh.time}` : ""; })() : (s.isStaff ? "esente" : "");
     config.dinners.forEach((d) => { const ds = s.dinners?.[d.id]; row[d.name] = ds?.attending ? (ds.menu || "Normale") : "No"; });
     row["Totale (€)"] = s.total;
-    row["Metodo di pagamento"] = s.paymentMethod === "paypal" ? "PayPal" : s.paymentMethod === "delegato" ? `PayPal (paga ${s.paidByName})` : "";
+    row["Metodo di pagamento"] = s.paymentMethod === "paypal" ? "PayPal" : s.paymentMethod === "delegato" ? `PayPal (paga ${payerOf(s)})` : "";
     row["Pagato"] = s.paid ? "Sì" : "No";
     row["Data iscrizione"] = s.timestamp;
     return row;
   }
   function orderToRows(o) {
-    return o.items.map((it, i) => ({ ID: o.id, Nome: o.name, Email: o.email, Articolo: it.itemName, Taglia: it.size, Colore: it.color, Quantità: it.qty, "Totale ordine (€)": i === 0 ? num(o.total).toFixed(2) : "", Pagato: o.paid ? "Sì" : "No", "Data ordine": o.timestamp }));
+    return o.items.map((it, i) => ({ ID: o.id, Nome: o.nome ?? o.name, Cognome: o.cognome ?? "", Soprannome: o.soprannome || "", Email: o.email, Articolo: it.itemName, Taglia: it.size, Colore: it.color, Quantità: it.qty, "Totale ordine (€)": i === 0 ? num(o.total).toFixed(2) : "", Pagato: o.paid ? "Sì" : "No", "Data ordine": o.timestamp }));
   }
 
   async function postToSheet(sheetName, row) {
@@ -543,16 +568,46 @@ export default function App() {
   }
   function summaryForOrder(entry) {
     if (!entry) return "";
-    const lines = orderToRows(entry).map((r) => `${r.Articolo}${r.Taglia ? " " + r.Taglia : ""}${r.Colore ? " - " + r.Colore : ""} ×${r.Quantità}`);
-    return "Riepilogo ordine gadget al Campo Mezzosangue:\n\n" + lines.join("\n");
+    const lines = entry.items.map((it) => `${it.qty} × ${it.itemName}${it.size ? " " + it.size : ""}${it.color ? " - " + it.color : ""}${it.price ? " (" + euro(num(it.price) * it.qty) + ")" : ""}`);
+    return `Riepilogo ordine gadget al Campo Mezzosangue\nA nome di: ${entry.name}\n\n` + lines.join("\n") + `\n\nTotale: ${euro(num(entry.total))}`;
   }
-  function mailtoForSignup(entry) {
-    if (!entry) return null;
-    return `mailto:${entry.email}?subject=${encodeURIComponent("Conferma iscrizione - Campo Mezzosangue")}&body=${encodeURIComponent(summaryForSignup(entry))}`;
+  function causaleSignup(entry, alsoFor) {
+    if (!entry) return "";
+    const others = (alsoFor || []).map((x) => fullName(x.nome, x.cognome));
+    return `Campo Mezzosangue - ${fullName(entry.nome, entry.cognome, entry.soprannome)}` + (others.length ? ` + quota di ${others.join(", ")}` : "");
   }
-  function mailtoForOrder(entry) {
-    if (!entry) return null;
-    return `mailto:${entry.email}?subject=${encodeURIComponent("Conferma ordine gadget - Campo Mezzosangue")}&body=${encodeURIComponent(summaryForOrder(entry))}`;
+  function causaleOrder(entry) {
+    if (!entry) return "";
+    return `Gadget Campo Mezzosangue - ${entry.name}: ` + entry.items.map((it) => `${it.qty}x ${it.itemName}${it.size ? " " + it.size : ""}${it.color ? " " + it.color : ""}`).join(", ");
+  }
+  const payLink = (amount) => (config.paypalMeLink && amount > 0 ? `${config.paypalMeLink.replace(/\/$/, "")}/${amount}` : null);
+  function emailForSignup(entry, alsoFor) {
+    const due = num(entry.total) + (alsoFor || []).reduce((a, x) => a + num(x.total), 0);
+    const pay = entry.paymentMethod === "delegato"
+      ? `Il pagamento lo farà ${payerOf(entry)}.`
+      : `Totale da pagare: ${euro(due)}${(alsoFor || []).length ? " (compresa la quota di " + alsoFor.map((x) => fullName(x.nome, x.cognome)).join(", ") + ")" : ""}\nPaga con PayPal: ${payLink(due) || "(link non disponibile)"}\nCausale da scrivere nella nota: ${causaleSignup(entry, alsoFor)}` + (config.paypalEmail ? `\nIn alternativa invia a: ${config.paypalEmail}` : "");
+    return {
+      to: entry.email, name: "Campo Mezzosangue", replyTo: config.paypalEmail || "",
+      subject: "Iscrizione al Campo Mezzosangue confermata",
+      body: `Ciao ${entry.nome},\n\nla tua iscrizione al Campo Mezzosangue è registrata. Ecco il riepilogo.\n\n${pay}\n\n${summaryForSignup(entry)}\n\nCi vediamo al campo!\nCampo Mezzosangue`,
+    };
+  }
+  function emailForOrder(entry) {
+    return {
+      to: entry.email, name: "Campo Mezzosangue", replyTo: config.paypalEmail || "",
+      subject: "Ordine gadget Campo Mezzosangue",
+      body: `Ciao ${entry.nome || entry.name},\n\nil tuo ordine è registrato.\n\n${summaryForOrder(entry)}\n\nPaga con PayPal: ${payLink(num(entry.total)) || "(link non disponibile)"}\nCausale da scrivere nella nota: ${causaleOrder(entry)}\n\nI gadget si ritirano al campo.\nCampo Mezzosangue`,
+    };
+  }
+  function calendarForSignup(entry) {
+    if (!entry || !config.campStartDate) return null;
+    const a = DAY_INDEX[String(entry.arrivalDay).toLowerCase()], d = DAY_INDEX[String(entry.departureDay).toLowerCase()];
+    if (a === undefined || d === undefined) return null;
+    return {
+      title: "Campo Mezzosangue – Montelago", startDate: addDays(config.campStartDate, a), endDate: addDays(config.campStartDate, d),
+      location: config.campLocation, fileName: "campo-mezzosangue",
+      description: `Arrivo: ${entry.arrivalDay}${entry.arrivalTime && !entry.arrivalTime.startsWith("Non") ? " verso le " + entry.arrivalTime : ""}\nPartenza: ${entry.departureDay}${entry.departureTime && !entry.departureTime.startsWith("Non") ? " verso le " + entry.departureTime : ""}`,
+    };
   }
 
   function colorSheet(ws, colorFn) {
@@ -574,7 +629,7 @@ export default function App() {
     const iscrRows = signups.map(signupToRow);
     const wsIscr = XLSX.utils.json_to_sheet(iscrRows.length ? iscrRows : [{ Nome: "" }]);
     colorSheet(wsIscr, (h) => {
-      if (["Nome", "Cognome", "Email", "Prima volta", "Invitato da", "Staff", "Ospitato da"].includes(h)) return "DCE6F1";
+      if (["Nome", "Cognome", "Soprannome", "Email", "Referente gruppo", "Prima volta", "Invitato da", "Staff", "Ospitato da"].includes(h)) return "DCE6F1";
       if (h === "Tenda" || config.extraItems.some((x) => x.label === h)) return "E2EFDA";
       if (["Arrivo", "Partenza", "Turno"].includes(h)) return "E4DFEC";
       if (config.dinners.some((d) => d.name === h)) return "FCE4D6";
@@ -647,17 +702,23 @@ export default function App() {
               <ClosedNotice palette={palette} note={config.closedNote} defaultText="Le iscrizioni al campo sono chiuse." />
             ) : justSubmitted ? (
               <TicketSuccess palette={palette} logo={config.headerImageUrl} title="Campo Mezzosangue" subtitle="Montelago Celtic Festival"
-                name={lastEntry ? `${lastEntry.nome} ${lastEntry.cognome}` : ""}
+                name={lastEntry ? fullName(lastEntry.nome, lastEntry.cognome, lastEntry.soprannome) : ""}
                 rows={lastEntry ? [
-                  ["Al campo", lastEntry.arrivalDay && lastEntry.departureDay ? `da ${lastEntry.arrivalDay} a ${lastEntry.departureDay}` : ""],
+                  ["Al campo", lastEntry.arrivalDay && lastEntry.departureDay ? `da ${lastEntry.arrivalDay}${lastEntry.arrivalTime && !lastEntry.arrivalTime.startsWith("Non") ? " " + lastEntry.arrivalTime : ""} a ${lastEntry.departureDay}${lastEntry.departureTime && !lastEntry.departureTime.startsWith("Non") ? " " + lastEntry.departureTime : ""}` : ""],
+                  ["Gruppo", lastEntry.gruppoReferente || ""],
+                  ["Paghi anche per", lastAlsoFor.map((x) => `${fullName(x.nome, x.cognome)} (${euro(num(x.total))})`).join(", ")],
                   ["Tenda", (config.tentTypes.find((t) => t.id === lastEntry.tentTypeId)?.label || "").replace(/\s*\(.*\)\s*$/, "")],
                   ["Turno", lastEntry.shiftId ? (() => { const sh = config.shifts.find((x) => x.id === lastEntry.shiftId); return sh ? `${sh.day} ${sh.time}` : ""; })() : (lastEntry.isStaff ? "esente (staff)" : "")],
                   ["Cene", config.dinners.filter((d) => lastEntry.dinners?.[d.id]?.attending).map((d) => `${d.name} (${(lastEntry.dinners[d.id].menu || "normale").toLowerCase()})`).join(", ") || "nessuna"],
                 ] : []}
-                total={lastEntry ? num(lastEntry.total) : 0}
-                payHref={lastEntry && config.paypalMeLink && num(lastEntry.total) > 0 ? `${config.paypalMeLink.replace(/\/$/, "")}/${num(lastEntry.total)}` : null}
+                total={lastEntry ? num(lastEntry.total) + lastAlsoFor.reduce((a, x) => a + num(x.total), 0) : 0}
+                payHref={lastEntry ? payLink(num(lastEntry.total) + lastAlsoFor.reduce((a, x) => a + num(x.total), 0)) : null}
+                causale={causaleSignup(lastEntry, lastAlsoFor)}
+                payNote={lastEntry && lastEntry.paymentMethod === "delegato" ? `Pagherà per te ${payerOf(lastEntry)}` : null}
+                calendar={calendarForSignup(lastEntry)}
+                emailNote={lastEntry && config.sheetWebhookUrl ? `Ti abbiamo mandato il riepilogo a ${lastEntry.email}. Se non lo trovi, guarda nello spam.` : null}
                 text="Ci vediamo al campo! Salva o copia il riepilogo qui sotto."
-                mailtoHref={mailtoForSignup(lastEntry)} summaryText={summaryForSignup(lastEntry)} onAgain={() => setJustSubmitted(false)} againLabel="Iscrivi un altro membro del clan" />
+                summaryText={summaryForSignup(lastEntry)} onAgain={() => setJustSubmitted(false)} againLabel="Iscrivi un altro membro del clan" />
             ) : (
               <div>
                 <Step n={1} title="Chi sei" icon={<Users size={20} />} first />
@@ -665,8 +726,17 @@ export default function App() {
                   <Field label="Nome" required name="nome" error={errFor("nome")}><input value={nome} onChange={(e) => setNome(e.target.value)} style={inputStyle} autoComplete="given-name" /></Field>
                   <Field label="Cognome" required name="cognome" error={errFor("cognome")}><input value={cognome} onChange={(e) => setCognome(e.target.value)} style={inputStyle} autoComplete="family-name" /></Field>
                 </div>
-                <Field label="Email" required name="email" error={errFor("email")}><input type="email" value={email} onChange={(e) => setEmail(e.target.value)} style={inputStyle} autoComplete="email" inputMode="email" /></Field>
+                <Field label="Soprannome" hint="Facoltativo: come ti chiamano al campo"><input value={soprannome} onChange={(e) => setSoprannome(e.target.value)} style={inputStyle} /></Field>
+                <Field label="Email" required name="email" error={errFor("email")} hint="Ti mandiamo qui il riepilogo dell'iscrizione"><input type="email" value={email} onChange={(e) => setEmail(e.target.value)} style={inputStyle} autoComplete="email" inputMode="email" /></Field>
                 {isStaff && <div className="note green"><Shield size={16} color={palette.pine} style={{ flex: "none", marginTop: 1 }} />Riconosciuto come staff — esente dai turni di pulizia.</div>}
+                {config.referenti.length > 0 && (
+                  <Field label="Chi è il referente del tuo gruppo?" required name="gruppo" error={errFor("gruppo")} hint="La persona a cui scriviamo per comunicazioni e pagamenti del vostro gruppo">
+                    <div className="choices two">
+                      {config.referenti.map((r) => <Choice key={r} name="gruppo" checked={gruppoRef === r} onChange={() => setGruppoRef(r)}>{r}</Choice>)}
+                      <Choice name="gruppo" checked={gruppoRef === "__nessuno"} onChange={() => setGruppoRef("__nessuno")}>Nessuno, faccio da me</Choice>
+                    </div>
+                  </Field>
+                )}
                 <Field label="È la prima volta che partecipi?" required name="amico" error={errFor("amico")}>
                   <div className="choices two">
                     <Choice name="amico" checked={amico === "no"} onChange={() => setAmico("no")}>No</Choice>
@@ -711,20 +781,35 @@ export default function App() {
                 </div>
 
                 <Step n={3} title="Arrivo e partenza" icon={<CalendarDays size={20} />} />
+                <p className="step-d">Il martedì si monta il campo e la domenica si smonta: se ci sei, una mano fa sempre comodo!</p>
                 <div className="choices two" style={{ gap: "0 12px" }}>
                   <Field label="Giorno di arrivo" required name="arrival" error={errFor("arrival")}>
                     <select value={arrivalDay} onChange={(e) => setArrivalDay(e.target.value)} style={inputStyle}>
                       <option value="">Scegli…</option>
-                      {config.arrivalOptions.map((d) => <option key={d} value={d}>{d}</option>)}
+                      {config.arrivalOptions.map((d) => <option key={d} value={d}>{dayLabel(d, "arr")}</option>)}
+                    </select>
+                  </Field>
+                  <Field label="Verso che ora arrivi?" required name="arrivalTime" error={errFor("arrivalTime")}>
+                    <select value={arrivalTime} onChange={(e) => setArrivalTime(e.target.value)} style={inputStyle}>
+                      <option value="">Scegli…</option>
+                      {HOUR_OPTIONS.map((h) => <option key={h} value={h}>{h}</option>)}
                     </select>
                   </Field>
                   <Field label="Giorno di partenza" required name="departure" error={errFor("departure")}>
                     <select value={departureDay} onChange={(e) => setDepartureDay(e.target.value)} style={inputStyle}>
                       <option value="">Scegli…</option>
-                      {config.departureOptions.map((d) => <option key={d} value={d}>{d}</option>)}
+                      {config.departureOptions.map((d) => <option key={d} value={d}>{dayLabel(d, "dep")}</option>)}
+                    </select>
+                  </Field>
+                  <Field label="Verso che ora riparti?" required name="departureTime" error={errFor("departureTime")}>
+                    <select value={departureTime} onChange={(e) => setDepartureTime(e.target.value)} style={inputStyle}>
+                      <option value="">Scegli…</option>
+                      {HOUR_OPTIONS.map((h) => <option key={h} value={h}>{h}</option>)}
                     </select>
                   </Field>
                 </div>
+                {String(arrivalDay).toLowerCase() === "martedì" && <div className="note green">🔨 Arrivi martedì: ci aiuti a montare il campo. Grazie!</div>}
+                {String(departureDay).toLowerCase() === "domenica" && <div className="note green">🧹 Riparti domenica: ci aiuti a smontare il campo. Grazie!</div>}
 
                 <Step n={4} title="Turno di pulizia" icon={<Sparkles size={20} />} />
                 {config.shiftsDescription && <p className="step-d">{config.shiftsDescription}</p>}
@@ -784,8 +869,8 @@ export default function App() {
                   <div className="paybox-tot"><span>Totale</span><b>{euro(total)}</b></div>
                   {paypalHref ? (
                     <div style={{ marginTop: 12 }}>
-                      <a href={paypalHref} target="_blank" rel="noopener noreferrer" className="cta" style={{ display: "inline-block", textDecoration: "none" }}>Paga con PayPal</a>
-                      <div style={{ fontSize: 11.5, color: "#7a7460", marginTop: 6 }}>Invia il pagamento come "Amici e familiari" per evitare commissioni.</div>
+                      <PayPalButton href={paypalHref} palette={palette} causale={nome.trim() || cognome.trim() ? causaleSignup({ nome, cognome, soprannome }) : ""} />
+                      <div style={{ fontSize: 11.5, color: "#7a7460", marginTop: 6 }}>Puoi pagare anche dopo: il tasto e la causale li ritrovi alla fine. Invia come "Amici e familiari" per evitare commissioni.</div>
                     </div>
                   ) : (
                     <div style={{ fontSize: 12, color: "#7a7460", marginTop: 8 }}>Link PayPal non ancora configurato dallo staff.</div>
@@ -799,7 +884,13 @@ export default function App() {
                   </div>
                 </Field>
                 {paymentMethod === "delegato" && (
-                  <Field label="Nome e cognome di chi paga per te" required name="paidBy" error={errFor("paidBy")}><input value={paidByName} onChange={(e) => setPaidByName(e.target.value)} style={inputStyle} /></Field>
+                  <>
+                    <p className="step-d" style={{ marginTop: 0 }}>Chi paga per te?</p>
+                    <div className="choices two" style={{ gap: "0 12px" }}>
+                      <Field label="Nome" required name="paidByNome" error={errFor("paidByNome")}><input value={paidByNome} onChange={(e) => setPaidByNome(e.target.value)} style={inputStyle} /></Field>
+                      <Field label="Cognome" required name="paidByCognome" error={errFor("paidByCognome")}><input value={paidByCognome} onChange={(e) => setPaidByCognome(e.target.value)} style={inputStyle} /></Field>
+                    </div>
+                  </>
                 )}
 
                 {formError && <div ref={errorRef} style={{ background: "#F6DCC9", border: `2px solid ${palette.ember}`, color: palette.ember, fontWeight: 700, fontSize: 14.5, padding: "12px 14px", borderRadius: 8, marginBottom: 4 }}>⚠️ {formError}</div>}
@@ -818,13 +909,19 @@ export default function App() {
                 name={lastOrderEntry ? lastOrderEntry.name : ""}
                 rows={lastOrderEntry ? lastOrderEntry.items.map((it, i) => [i === 0 ? "Articoli" : " ".repeat(i), `${it.qty} × ${it.itemName}${it.size ? " " + it.size : ""}${it.color ? " · " + it.color : ""}`]) : []}
                 total={lastOrderEntry ? num(lastOrderEntry.total) : 0}
-                payHref={lastOrderEntry && config.paypalMeLink && num(lastOrderEntry.total) > 0 ? `${config.paypalMeLink.replace(/\/$/, "")}/${num(lastOrderEntry.total)}` : null}
+                payHref={lastOrderEntry ? payLink(num(lastOrderEntry.total)) : null}
+                causale={causaleOrder(lastOrderEntry)}
+                emailNote={lastOrderEntry && config.sheetWebhookUrl ? `Ti abbiamo mandato il riepilogo a ${lastOrderEntry.email}. Se non lo trovi, guarda nello spam.` : null}
                 text="Grazie! Ritiri i gadget al campo."
-                mailtoHref={mailtoForOrder(lastOrderEntry)} summaryText={summaryForOrder(lastOrderEntry)} onAgain={() => setGadgetSubmitted(false)} againLabel="Nuovo ordine" />
+                summaryText={summaryForOrder(lastOrderEntry)} onAgain={() => setGadgetSubmitted(false)} againLabel="Nuovo ordine" />
             ) : (
               <div>
                 <Step n={1} title="Chi ordina" icon={<Users size={20} />} first />
-                <Field label="Nome e cognome" required><input value={gName} onChange={(e) => setGName(e.target.value)} style={inputStyle} autoComplete="name" /></Field>
+                <div className="choices two" style={{ gap: "0 12px" }}>
+                  <Field label="Nome" required><input value={gNome} onChange={(e) => setGNome(e.target.value)} style={inputStyle} autoComplete="given-name" /></Field>
+                  <Field label="Cognome" required><input value={gCognome} onChange={(e) => setGCognome(e.target.value)} style={inputStyle} autoComplete="family-name" /></Field>
+                </div>
+                <Field label="Soprannome" hint="Facoltativo"><input value={gSoprannome} onChange={(e) => setGSoprannome(e.target.value)} style={inputStyle} /></Field>
                 <Field label="Email" required><input type="email" value={gEmail} onChange={(e) => setGEmail(e.target.value)} style={inputStyle} autoComplete="email" inputMode="email" /></Field>
                 {gStaffEntry && <div className="note green"><Shield size={16} color={palette.pine} style={{ flex: "none", marginTop: 1 }} />Riconosciuto come staff — eventuali prezzi personalizzati sono già applicati qui sotto.</div>}
 
@@ -879,7 +976,7 @@ export default function App() {
                       <div className="paybox-tot"><span>Totale</span><b>{euro(cartTotal)}</b></div>
                       {gadgetPaypalHref ? (
                         <div style={{ marginTop: 12 }}>
-                          <a href={gadgetPaypalHref} target="_blank" rel="noopener noreferrer" className="cta" style={{ display: "inline-block", textDecoration: "none" }}>Paga con PayPal</a>
+                          <PayPalButton href={gadgetPaypalHref} palette={palette} causale={causaleOrder({ name: fullName(gNome, gCognome, gSoprannome), items: cart })} />
                           <div style={{ fontSize: 11.5, color: "#7a7460", marginTop: 6 }}>Invia il pagamento come "Amici e familiari" per evitare commissioni.</div>
                         </div>
                       ) : (
@@ -929,6 +1026,17 @@ export default function App() {
             </div>
 
             <div className="card" style={{ padding: 22 }}>
+              <SectionTitle icon={<Users size={17} />} title="Gruppi e date" palette={palette} />
+              <Field label="Referenti dei gruppi" hint={'Uno per riga, es. "Lucone", "Fabrizio (Trieste)", "Sara N. (famiglia)". Se la lista è vuota la domanda non compare nel modulo.'}>
+                <textarea rows={4} value={config.referenti.join("\n")} onChange={(e) => persistConfig({ ...config, referenti: e.target.value.split("\n").map((x) => x.trimStart()).filter((x, i, arr) => x !== "" || i === arr.length - 1) })} onBlur={(e) => persistConfig({ ...config, referenti: e.target.value.split("\n").map((x) => x.trim()).filter(Boolean) })} style={{ ...inputStyle, resize: "vertical" }} />
+              </Field>
+              <Field label="Data del martedì del campo" hint="Serve per il tasto «Aggiungi al calendario» (dal giorno di arrivo a quello di partenza). Se vuota, il tasto non compare.">
+                <input type="date" value={config.campStartDate} onChange={(e) => persistConfig({ ...config, campStartDate: e.target.value })} style={{ ...inputStyle, maxWidth: 220 }} />
+              </Field>
+              <Field label="Luogo (per il calendario)"><input value={config.campLocation} onChange={(e) => persistConfig({ ...config, campLocation: e.target.value })} style={inputStyle} /></Field>
+            </div>
+
+            <div className="card" style={{ padding: 22 }}>
               <SectionTitle icon={<Download size={17} />} title="Google Sheet in tempo reale" palette={palette} />
               <p style={{ fontSize: 12.5, color: "#5c5744", marginTop: -6, marginBottom: 12 }}>Incolla qui l'URL dell'app web di Google Apps Script collegata al tuo foglio Google. Da quel momento ogni iscrizione e ogni ordine gadget verranno aggiunti come riga in automatico, e le modifiche fatte qui (Pagato, eliminazioni) verranno riportate sul foglio.</p>
               <Field label="URL app web Google Apps Script"><input value={config.sheetWebhookUrl} onChange={(e) => persistConfig({ ...config, sheetWebhookUrl: e.target.value })} style={inputStyle} placeholder="https://script.google.com/macros/s/.../exec" /></Field>
@@ -951,15 +1059,16 @@ export default function App() {
                   {signups.map((s) => (
                     <div key={s.id} style={{ background: "#FBF8F1", border: "1px solid #C9BC9C", borderRadius: 6, padding: 12, fontSize: 13.5 }}>
                       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", marginBottom: 6 }}>
-                        <strong style={{ fontSize: 15 }}>{s.nome} {s.cognome}{s.isStaff && <span style={{ marginLeft: 6, fontSize: 10, color: palette.ember, fontWeight: 700 }}>STAFF</span>}</strong>
+                        <strong style={{ fontSize: 15 }}>{fullName(s.nome, s.cognome, s.soprannome)}{s.isStaff && <span style={{ marginLeft: 6, fontSize: 10, color: palette.ember, fontWeight: 700 }}>STAFF</span>}</strong>
                         <button onClick={() => removeSignup(s.id)} style={iconBtn}><Trash2 size={14} /></button>
                       </div>
                       <div style={{ color: "#4a4636", lineHeight: 1.7 }}>
                         <div>⛺ {config.tentTypes.find((t) => t.id === s.tentTypeId)?.label || "—"}</div>
-                        <div>📅 {s.arrivalDay} → {s.departureDay}</div>
+                        <div>📅 {s.arrivalDay}{s.arrivalTime ? ` (${s.arrivalTime})` : ""} → {s.departureDay}{s.departureTime ? ` (${s.departureTime})` : ""}</div>
+                        {s.gruppoReferente && <div>👥 Gruppo di {s.gruppoReferente}</div>}
                         <div>🧹 {s.shiftId ? (() => { const sh = config.shifts.find((x) => x.id === s.shiftId); return sh ? `${sh.day} ${sh.time}` : "—"; })() : (s.isStaff ? "esente" : "—")}</div>
                         <div>🍽️ {config.dinners.filter((d) => s.dinners?.[d.id]?.attending).map((d) => `${d.name} (${s.dinners[d.id].menu})`).join(", ") || "nessuna cena"}</div>
-                        <div>💶 €{num(s.total).toFixed(2)} — {s.paymentMethod === "paypal" ? "PayPal" : s.paymentMethod === "delegato" ? `paga ${s.paidByName}` : "—"}</div>
+                        <div>💶 €{num(s.total).toFixed(2)} — {s.paymentMethod === "paypal" ? "PayPal" : s.paymentMethod === "delegato" ? `paga ${payerOf(s)}` : "—"}</div>
                       </div>
                       <label style={{ display: "flex", alignItems: "center", gap: 6, cursor: "pointer", marginTop: 8, fontWeight: 700, color: s.paid ? palette.pine : palette.ember }}>
                         <input type="checkbox" checked={!!s.paid} onChange={() => togglePaid(s.id)} />{s.paid ? "✅ Pagato" : "⏳ Da incassare"}
@@ -1018,7 +1127,8 @@ export default function App() {
                     <div>⛺ Tende: {Object.entries(tentCounts).map(([label, n]) => `${label} ×${n}`).join(" · ") || "—"}</div>
                     <div>🛍️ Gadget ordinati: {Object.entries(gadgetTotals).map(([name, n]) => `${name} ×${n}`).join(" · ") || "nessuno"} ({orders.length} ordini)</div>
                     <div>💶 Gadget — incassato: <strong style={{ color: palette.pine }}>€{gadgetPagato.toFixed(2)}</strong> · da incassare: <strong style={{ color: palette.ember }}>€{gadgetDaIncassare.toFixed(2)}</strong> ({gadgetNonPagati} in sospeso)</div>
-                    <div style={{ fontSize: 11.5, color: "#7a7460" }}>Si aggiorna da solo ogni 15 secondi mentre questa pagina resta aperta.</div>
+                    <AdminExtraSummary signups={signups} palette={palette} />
+                    <div style={{ fontSize: 11.5, color: "#7a7460" }}>Si aggiorna da solo mentre questa pagina resta aperta.</div>
                   </div>
                 );
               })()}
@@ -1173,6 +1283,39 @@ function SuccessBlock({ palette, onAgain, text, mailtoHref, summaryText }) {
 function Field({ label, hint, required, children, name, error }) {
   return (<div data-field={name} className={"field" + (error ? " err" : "")} style={{ marginBottom: 18 }}><label style={{ display: "block", fontSize: 13, fontWeight: required ? 800 : 600, marginBottom: 6, color: "#3a3527" }}>{label}{required && <span style={{ color: "#B0512E" }}> *</span>}</label>{children}{error && <div className="err-msg">⚠️ {error}</div>}{hint && <div style={{ fontSize: 11.5, color: "#7a7460", marginTop: 4 }}>{hint}</div>}</div>);
 }
+function AdminExtraSummary({ signups, palette }) {
+  const byDay = (field, day) => signups.filter((s) => String(s[field] || "").toLowerCase() === day);
+  const who = (s, timeField) => `${fullName(s.nome, s.cognome, s.soprannome)}${s[timeField] && !String(s[timeField]).startsWith("Non") ? " (" + s[timeField] + ")" : ""}`;
+  const mont = byDay("arrivalDay", "martedì"), smont = byDay("departureDay", "domenica");
+  const groups = {};
+  signups.forEach((s) => { if (s.gruppoReferente) (groups[s.gruppoReferente] = groups[s.gruppoReferente] || []).push(s); });
+  const payers = {};
+  signups.filter((s) => s.paymentMethod === "delegato").forEach((s) => { const k = payerOf(s).toLowerCase(); (payers[k] = payers[k] || { name: payerOf(s), list: [] }).list.push(s); });
+  const box = { background: "#FBF8F1", border: "1px solid #DCCFAE", borderRadius: 6, padding: "8px 10px", marginTop: 4 };
+  return (
+    <>
+      <div style={box}><b>🔨 Montaggio — arrivano martedì ({mont.length}):</b> {mont.map((s) => who(s, "arrivalTime")).join(", ") || "nessuno"}</div>
+      <div style={box}><b>🧹 Smontaggio — ripartono domenica ({smont.length}):</b> {smont.map((s) => who(s, "departureTime")).join(", ") || "nessuno"}</div>
+      {Object.keys(groups).length > 0 && (
+        <div style={box}><b>👥 Gruppi per referente</b>
+          {Object.entries(groups).map(([ref, list]) => {
+            const due = list.filter((s) => !s.paid).reduce((a, s) => a + num(s.total), 0);
+            return <div key={ref} style={{ marginTop: 4 }}><b>{ref}</b> ({list.length}): {list.map((s) => fullName(s.nome, s.cognome) + (s.paid ? " ✅" : "")).join(", ")}{due > 0 && <span style={{ color: palette.ember }}> — da incassare {euro(due)}</span>}</div>;
+          })}
+        </div>
+      )}
+      {Object.keys(payers).length > 0 && (
+        <div style={box}><b>💳 Chi paga anche per altri</b>
+          {Object.values(payers).map((p) => {
+            const due = p.list.filter((s) => !s.paid).reduce((a, s) => a + num(s.total), 0);
+            return <div key={p.name} style={{ marginTop: 4 }}><b>{p.name}</b> paga per {p.list.map((s) => `${fullName(s.nome, s.cognome)} (${euro(num(s.total))}${s.paid ? " ✅" : ""})`).join(", ")}{due > 0 && <span style={{ color: palette.ember }}> — da incassare {euro(due)}</span>}</div>;
+          })}
+        </div>
+      )}
+    </>
+  );
+}
+
 function SectionTitle({ icon, title, palette }) {
   return <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 14, color: palette.pine }}>{icon}<h3 className="disp" style={{ fontSize: 17, margin: 0 }}>{title}</h3></div>;
 }
@@ -1187,6 +1330,22 @@ function SwitchRow({ label, value, onChange, palette }) {
   );
 }
 
+const HOUR_OPTIONS = ["Non lo so ancora", ...Array.from({ length: 17 }, (_, i) => `${String(i + 7).padStart(2, "0")}:00`)];
+const DAY_INDEX = { "martedì": 0, "mercoledì": 1, "giovedì": 2, "venerdì": 3, "sabato": 4, "domenica": 5 };
+function dayLabel(d, kind) {
+  const k = String(d || "").toLowerCase();
+  if (kind === "arr" && k === "martedì") return `${d} (montaggio del campo)`;
+  if (kind === "dep" && k === "domenica") return `${d} (smontaggio del campo)`;
+  return d;
+}
+function fullName(n, c, sop) { return `${(n || "").trim()} ${(c || "").trim()}`.trim() + (sop && sop.trim() ? ` "${sop.trim()}"` : ""); }
+// chi paga per una iscrizione "delegata": usa i campi separati se ci sono, altrimenti il vecchio testo unico
+function payerOf(x) { return x.paidByNome || x.paidByCognome ? `${x.paidByNome || ""} ${x.paidByCognome || ""}`.trim() : (x.paidByName || "").trim(); }
+function isPaidBy(x, nome, cognome) {
+  if (x.paymentMethod !== "delegato") return false;
+  if (x.paidByNome || x.paidByCognome) return sameName(x.paidByNome, x.paidByCognome, nome, cognome);
+  return sameName(x.paidByName, "", `${nome} ${cognome}`, "");
+}
 const qtyBtn = { border: "none", background: "transparent", width: 38, height: 38, fontSize: 20, fontWeight: 700, color: "#213A2E", cursor: "pointer" };
 const inputStyle = { width: "100%", padding: "9px 11px", border: "1px solid #C9BC9C", borderRadius: 4, fontSize: 14, marginBottom: 0, background: "#FBF8F1", color: "#241F17" };
 const checkRow = { display: "flex", alignItems: "center", gap: 8, fontSize: 13.5, padding: "7px 9px", border: "1px solid #C9BC9C", borderRadius: 4, background: "#FBF8F1", cursor: "pointer" };
