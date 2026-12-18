@@ -44,7 +44,48 @@ const storage = {
       return null;
     }
   },
+  // Modifica "sicura" di una lista condivisa (iscrizioni, ordini).
+  // Rilegge SEMPRE l'ultima versione dal database, applica la modifica e la salva
+  // solo se nel frattempo nessun altro ha scritto; altrimenti riprova.
+  // Così due persone che si iscrivono nello stesso momento non si cancellano a vicenda,
+  // e se il salvataggio fallisce l'utente lo viene a sapere (invece di vedere "fatto").
+  async mutateList(key, fn) {
+    if (!supabaseReady) {
+      let cur = [];
+      try { const v = window.localStorage.getItem(key); if (v) cur = JSON.parse(v); } catch (e) {}
+      const next = fn(cur);
+      window.localStorage.setItem(key, JSON.stringify(next));
+      return next;
+    }
+    for (let attempt = 0; attempt < 10; attempt++) {
+      const { data: row, error: readErr } = await supabase.from("app_data").select("value, updated_at").eq("id", key).maybeSingle();
+      if (readErr) throw new Error("Non riesco a contattare il server. Controlla la connessione e riprova.");
+      const cur = row && row.value ? JSON.parse(row.value) : [];
+      const next = fn(cur);
+      const value = JSON.stringify(next);
+      const stamp = new Date().toISOString();
+      if (!row) {
+        const { error } = await supabase.from("app_data").insert({ id: key, value, updated_at: stamp });
+        if (!error) return next;
+        if (error.code !== "23505") throw new Error("Salvataggio non riuscito. Riprova tra qualche secondo.");
+      } else {
+        let q = supabase.from("app_data").update({ value, updated_at: stamp }).eq("id", key);
+        q = row.updated_at ? q.eq("updated_at", row.updated_at) : q.is("updated_at", null);
+        const { data, error } = await q.select("id");
+        if (error) throw new Error("Salvataggio non riuscito. Riprova tra qualche secondo.");
+        if (data && data.length === 1) return next;
+      }
+      await new Promise((r) => setTimeout(r, 150 + Math.random() * 400));
+    }
+    throw new Error("In questo momento si stanno iscrivendo in tanti: riprova tra qualche secondo.");
+  },
 };
+
+function userError(msg) { const e = new Error(msg); e.userFacing = true; return e; }
+function errorText(err) {
+  if (err && err.userFacing) return err.message;
+  return "Iscrizione NON salvata: " + (err && err.message ? err.message : String(err));
+}
 
 const FONT_IMPORT = `@import url('https://fonts.googleapis.com/css2?family=Cinzel:wght@500;700&family=Inter:wght@400;500;600;700&display=swap');`;
 const ADMIN_CODE = "fenice2022"; // parola d'ordine semplice, non una vera sicurezza
@@ -172,6 +213,18 @@ export default function App() {
   const persistConfig = useCallback(async (next) => { setConfig(next); try { await storage.set("config", JSON.stringify(next), true); } catch (e) { console.error(e); } }, []);
   const persistSignups = useCallback(async (next) => { setSignups(next); try { await storage.set("signups", JSON.stringify(next), true); } catch (e) { console.error(e); } }, []);
   const persistOrders = useCallback(async (next) => { setOrders(next); try { await storage.set("orders", JSON.stringify(next), true); } catch (e) { console.error(e); } }, []);
+  const mutateSignups = useCallback(async (fn) => { const next = await storage.mutateList("signups", fn); setSignups(next); return next; }, []);
+  const mutateOrders = useCallback(async (fn) => { const next = await storage.mutateList("orders", fn); setOrders(next); return next; }, []);
+  const refreshLists = useCallback(async () => {
+    try { const s = await storage.get("signups", true); if (s && s.value) setSignups(JSON.parse(s.value)); } catch (e) {}
+    try { const o = await storage.get("orders", true); if (o && o.value) setOrders(JSON.parse(o.value)); } catch (e) {}
+  }, []);
+  async function adminMutate(fn, useOrders) {
+    try { await (useOrders ? mutateOrders(fn) : mutateSignups(fn)); return true; }
+    catch (err) { console.error(err); window.alert("Modifica non salvata: " + (err && err.message ? err.message : String(err))); refreshLists(); return false; }
+  }
+  const [dupConfirmed, setDupConfirmed] = useState(false);
+  const [savingOrder, setSavingOrder] = useState(false);
 
   const staffEntry = useMemo(() => {
     if (!email.trim()) return null;
@@ -186,15 +239,24 @@ export default function App() {
   }, [signups]);
 
   useEffect(() => { if (isStaff && shiftId) setShiftId(""); }, [isStaff]); // eslint-disable-line
+  useEffect(() => { setDupConfirmed(false); }, [email]);
 
   useEffect(() => {
-    if (!(adminAuthed && (view === "admin"))) return;
-    const interval = setInterval(async () => {
-      try { const s = await storage.get("signups", true); if (s && s.value) setSignups(JSON.parse(s.value)); } catch (e) {}
-      try { const o = await storage.get("orders", true); if (o && o.value) setOrders(JSON.parse(o.value)); } catch (e) {}
-    }, 15000);
+    // Controllo periodico (anche per chi compila il modulo, così i turni pieni si aggiornano)
+    const interval = setInterval(refreshLists, 20000);
     return () => clearInterval(interval);
-  }, [adminAuthed, view]);
+  }, [refreshLists]);
+
+  // Aggiornamento istantaneo via Supabase Realtime
+  useEffect(() => {
+    if (!supabaseReady) return;
+    const channel = supabase
+      .channel("campo_changes")
+      .on("postgres_changes", { event: "*", schema: "public", table: "app_data", filter: "id=eq.signups" }, refreshLists)
+      .on("postgres_changes", { event: "*", schema: "public", table: "app_data", filter: "id=eq.orders" }, refreshLists)
+      .subscribe();
+    return () => { supabase.removeChannel(channel); };
+  }, [refreshLists]);
 
   const selectedTent = config.tentTypes.find((t) => t.id === tentTypeId);
   const tentRequiresHost = !!(selectedTent && selectedTent.requiresHost);
@@ -252,6 +314,11 @@ export default function App() {
       }
       if (!paymentMethod) { setFormError("Scegli come pensi di pagare."); return; }
       if (paymentMethod === "delegato" && !paidByName.trim()) { setFormError("Scrivi il nome di chi paga per te."); return; }
+      if (!dupConfirmed && signups.some((s) => normEmail(s.email) === normEmail(email))) {
+        setDupConfirmed(true);
+        setFormError("Risulta già un'iscrizione con questa email. Se è un'altra persona o vuoi davvero iscriverti di nuovo, premi ancora \"Conferma adesione\". Se invece devi correggere l'iscrizione già fatta, scrivi allo staff.");
+        return;
+      }
       setSaving(true);
       const entry = {
         id: uid(), timestamp: new Date().toISOString(),
@@ -262,8 +329,15 @@ export default function App() {
         dinners: dinnerState, total,
         paymentMethod, paidByName: paymentMethod === "delegato" ? paidByName.trim() : "", paid: false,
       };
-      await persistSignups([...signups, entry]);
-      postToSheet("Iscrizioni", signupToRow(entry));
+      await mutateSignups((list) => {
+        if (entry.shiftId) {
+          const sh = config.shifts.find((x) => x.id === entry.shiftId);
+          const taken = list.filter((x) => x.shiftId === entry.shiftId).length;
+          if (sh && taken >= num(sh.capacity)) throw userError(`Il turno ${sh.day} ${sh.time} si è appena riempito: scegline un altro e premi di nuovo "Conferma adesione".`);
+        }
+        return [...list, entry];
+      });
+      postToSheet("Iscrizioni", { ID: entry.id, ...signupToRow(entry) });
       setSaving(false);
       setJustSubmitted(true);
       setLastEntry(entry);
@@ -271,7 +345,9 @@ export default function App() {
     } catch (err) {
       console.error(err);
       setSaving(false);
-      setFormError("Si è verificato un errore imprevisto durante l'invio: " + (err && err.message ? err.message : String(err)) + ". Riprova, e se persiste segnala questo messaggio.");
+      if (err && err.userFacing) setShiftId("");
+      refreshLists();
+      setFormError(errorText(err));
     }
   }
 
@@ -293,8 +369,18 @@ export default function App() {
     if (!gName.trim()) { setGadgetError("Nome e cognome sono obbligatori."); return; }
     if (!gEmail.trim() || !isValidEmail(gEmail)) { setGadgetError("Inserisci un'email valida."); return; }
     if (cart.length === 0) { setGadgetError("Aggiungi almeno un articolo al carrello."); return; }
+    if (savingOrder) return;
     const entry = { id: uid(), timestamp: new Date().toISOString(), name: gName.trim(), email: gEmail.trim(), items: cart, paid: false, total: cartTotal, isStaff: !!gStaffEntry };
-    await persistOrders([...orders, entry]);
+    setSavingOrder(true);
+    try {
+      await mutateOrders((list) => [...list, entry]);
+    } catch (err) {
+      console.error(err);
+      setSavingOrder(false);
+      setGadgetError("Ordine NON salvato: " + (err && err.message ? err.message : String(err)));
+      return;
+    }
+    setSavingOrder(false);
     orderToRows(entry).forEach((r) => postToSheet("Ordini gadget", r));
     setGadgetSubmitted(true);
     setLastOrderEntry(entry);
@@ -340,26 +426,34 @@ export default function App() {
     const base = typeof a === "string" ? { id: uid(), email: a, quotaOverride: "", dinnerOverrides: {}, merchOverrides: {} } : a;
     updateStaffEntry(idx, { merchOverrides: { ...base.merchOverrides, [itemId]: value } });
   }
-  function removeSignup(id) { persistSignups(signups.filter((s) => s.id !== id)); }
-  function togglePaid(id) {
-    const next = signups.map((s) => (s.id === id ? { ...s, paid: !s.paid } : s));
-    persistSignups(next);
+  async function removeSignup(id) {
+    const item = signups.find((s) => s.id === id);
+    if (await adminMutate((list) => list.filter((s) => s.id !== id)) && item) sheetDelete("Iscrizioni", item, "Data iscrizione");
   }
-  function togglePaidOrder(id) {
-    const next = orders.map((o) => (o.id === id ? { ...o, paid: !o.paid } : o));
-    persistOrders(next);
+  async function togglePaid(id) {
+    const item = signups.find((s) => s.id === id); if (!item) return;
+    const want = !item.paid;
+    if (await adminMutate((list) => list.map((s) => (s.id === id ? { ...s, paid: want } : s)))) sheetUpdate("Iscrizioni", item, "Data iscrizione", { Pagato: want ? "Sì" : "No" });
   }
-  function removeOrder(id) { persistOrders(orders.filter((o) => o.id !== id)); }
+  async function togglePaidOrder(id) {
+    const item = orders.find((o) => o.id === id); if (!item) return;
+    const want = !item.paid;
+    if (await adminMutate((list) => list.map((o) => (o.id === id ? { ...o, paid: want } : o)), true)) sheetUpdate("Ordini gadget", item, "Data ordine", { Pagato: want ? "Sì" : "No" });
+  }
+  async function removeOrder(id) {
+    const item = orders.find((o) => o.id === id);
+    if (await adminMutate((list) => list.filter((o) => o.id !== id), true) && item) sheetDelete("Ordini gadget", item, "Data ordine");
+  }
   const [confirmClearSignups, setConfirmClearSignups] = useState(false);
   function clearAllSignups() {
     if (!confirmClearSignups) { setConfirmClearSignups(true); return; }
-    persistSignups([]);
+    adminMutate(() => []);
     setConfirmClearSignups(false);
   }
   const [confirmClearOrders, setConfirmClearOrders] = useState(false);
   function clearAllOrders() {
     if (!confirmClearOrders) { setConfirmClearOrders(true); return; }
-    persistOrders([]);
+    adminMutate(() => [], true);
     setConfirmClearOrders(false);
   }
 
@@ -383,7 +477,7 @@ export default function App() {
     return row;
   }
   function orderToRows(o) {
-    return o.items.map((it, i) => ({ Nome: o.name, Email: o.email, Articolo: it.itemName, Taglia: it.size, Colore: it.color, Quantità: it.qty, "Totale ordine (€)": i === 0 ? num(o.total).toFixed(2) : "", Pagato: o.paid ? "Sì" : "No", "Data ordine": o.timestamp }));
+    return o.items.map((it, i) => ({ ID: o.id, Nome: o.name, Email: o.email, Articolo: it.itemName, Taglia: it.size, Colore: it.color, Quantità: it.qty, "Totale ordine (€)": i === 0 ? num(o.total).toFixed(2) : "", Pagato: o.paid ? "Sì" : "No", "Data ordine": o.timestamp }));
   }
 
   async function postToSheet(sheetName, row) {
@@ -395,6 +489,34 @@ export default function App() {
         body: JSON.stringify({ _sheet: sheetName, ...row }),
       });
     } catch (e) { console.error("Sincronizzazione Google Sheet fallita", e); }
+  }
+
+
+  // Modifiche successive sul foglio Google: aggiorna o cancella le righe di una
+  // iscrizione/ordine già inviati (le trova tramite la colonna "ID").
+  async function sendToSheet(payload) {
+    if (!config.sheetWebhookUrl) return false;
+    try {
+      await fetch(config.sheetWebhookUrl, {
+        method: "POST",
+        headers: { "Content-Type": "text/plain;charset=utf-8" },
+        body: JSON.stringify(payload),
+      });
+      return true;
+    } catch (e) { console.error("Sincronizzazione Google Sheet fallita", e); return false; }
+  }
+  function sheetUpdate(sheetName, item, tsColumn, fields) {
+    return sendToSheet({ _sheet: sheetName, _action: "update", _id: item.id, _timestamp: item.timestamp, _tsColumn: tsColumn, ...fields });
+  }
+  function sheetDelete(sheetName, item, tsColumn) {
+    return sendToSheet({ _sheet: sheetName, _action: "delete", _id: item.id, _timestamp: item.timestamp, _tsColumn: tsColumn });
+  }
+  const [resyncMsg, setResyncMsg] = useState("");
+  async function resyncSheet() {
+    setResyncMsg("Invio in corso…");
+    const a = await sendToSheet({ _sheet: "Iscrizioni", _action: "replaceAll", _rows: signups.map((x) => ({ ID: x.id, ...signupToRow(x) })) });
+    const b = await sendToSheet({ _sheet: "Ordini gadget", _action: "replaceAll", _rows: orders.flatMap((o) => orderToRows(o)) });
+    setResyncMsg(a && b ? "Fatto: apri il foglio Google per controllare." : "Invio non riuscito: controlla l'URL dello script.");
   }
 
   function summaryForSignup(entry) {
@@ -446,7 +568,7 @@ export default function App() {
     XLSX.utils.book_append_sheet(wb, wsIscr, "Iscrizioni");
 
     const orderRows = [];
-    orders.forEach((o) => orderToRows(o).forEach((r) => orderRows.push(r)));
+    orders.forEach((o) => orderToRows(o).forEach(({ ID, ...r }) => orderRows.push(r)));
     const wsOrders = XLSX.utils.json_to_sheet(orderRows.length ? orderRows : [{ Nome: "" }]);
     colorSheet(wsOrders, (h) => {
       if (["Nome", "Email"].includes(h)) return "DCE6F1";
@@ -723,7 +845,7 @@ export default function App() {
                 )}
 
                 {gadgetError && <div style={{ background: "#F6DCC9", border: `2px solid ${palette.ember}`, color: palette.ember, fontWeight: 700, fontSize: 14.5, padding: "12px 14px", borderRadius: 4, marginBottom: 16 }}>⚠️ {gadgetError}</div>}
-                <button type="button" onClick={submitOrder} style={{ ...primaryBtn(palette), width: "100%" }}>Conferma ordine</button>
+                <button type="button" onClick={submitOrder} disabled={savingOrder} style={{ ...primaryBtn(palette), width: "100%" }}>{savingOrder ? "Invio in corso…" : "Conferma ordine"}</button>
               </div>
             )}
           </div>
@@ -763,8 +885,11 @@ export default function App() {
 
             <div className="card" style={{ padding: 22 }}>
               <SectionTitle icon={<Download size={17} />} title="Google Sheet in tempo reale" palette={palette} />
-              <p style={{ fontSize: 12.5, color: "#5c5744", marginTop: -6, marginBottom: 12 }}>Incolla qui l'URL dell'app web di Google Apps Script collegata al tuo foglio Google. Da quel momento ogni iscrizione e ogni ordine gadget verranno aggiunti come riga in automatico.</p>
+              <p style={{ fontSize: 12.5, color: "#5c5744", marginTop: -6, marginBottom: 12 }}>Incolla qui l'URL dell'app web di Google Apps Script collegata al tuo foglio Google. Da quel momento ogni iscrizione e ogni ordine gadget verranno aggiunti come riga in automatico, e le modifiche fatte qui (Pagato, eliminazioni) verranno riportate sul foglio.</p>
               <Field label="URL app web Google Apps Script"><input value={config.sheetWebhookUrl} onChange={(e) => persistConfig({ ...config, sheetWebhookUrl: e.target.value })} style={inputStyle} placeholder="https://script.google.com/macros/s/.../exec" /></Field>
+              <button type="button" onClick={resyncSheet} disabled={!config.sheetWebhookUrl} style={{ ...ghostBtn(palette), marginTop: 4 }}>Riscrivi il foglio con i dati attuali</button>
+              <p style={{ fontSize: 12, color: "#7a7460", marginTop: 6, marginBottom: 0 }}>Usalo una volta dopo aver aggiornato lo script, o se il foglio non corrisponde più all'app: svuota il foglio e lo riscrive da capo con tutte le iscrizioni e gli ordini gadget attuali, "Pagato" compreso.</p>
+              {resyncMsg && <p style={{ fontSize: 12.5, color: palette.moss, marginTop: 6, marginBottom: 0 }}>{resyncMsg}</p>}
             </div>
 
 
